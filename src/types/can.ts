@@ -670,3 +670,15 @@ export interface J1939SnapshotDto {
   dtcs: J1939DtcDto[];
   multipackets: J1939ReassembledDto[];
 }
+
+export interface DbcPickResultDto {
+  dbcs: DbcDatabase[];
+  fileName: string;
+  encoding: string;
+}
+
+export interface EdsPickResultDto {
+  eds: EdsSummaryDto;
+  fileName: string;
+  encoding: string;
+}

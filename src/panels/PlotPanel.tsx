@@ -86,6 +86,7 @@ export function PlotPanel() {
   const [snapshot, setSnapshot] = useState<PlotSnapshotDto | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addTab, setAddTab] = useState<"dbc" | "raw">("dbc");
+  const [exportToast, setExportToast] = useState<string | null>(null);
 
   // Dual cursors A & B
   const [cursorsOn, setCursorsOn] = useState(false);
@@ -353,14 +354,35 @@ export function PlotPanel() {
     setShowAddForm(false);
   };
 
-  const handleExportPng = () => {
+  const handleExportPng = async () => {
     const canvas = chartHostRef.current?.querySelector("canvas");
     if (!canvas) return;
-    triggerDownload(`zqwl_plot_${Date.now()}.png`, canvas.toDataURL("image/png"));
+    const dataUrl = canvas.toDataURL("image/png");
+    if (isTauriRuntime()) {
+      try {
+        const saved = await canApi.savePngDialog(dataUrl);
+        if (saved) {
+          setExportToast(`已保存 PNG: ${saved}`);
+          window.setTimeout(() => setExportToast(null), 3000);
+        }
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+      return;
+    }
+    triggerDownload(`zqwl_plot_${Date.now()}.png`, dataUrl);
   };
 
   const handleExportCsv = async () => {
     try {
+      if (isTauriRuntime()) {
+        const saved = await canApi.savePlotCsvDialog();
+        if (saved) {
+          setExportToast(`已保存 CSV: ${saved}`);
+          window.setTimeout(() => setExportToast(null), 3000);
+        }
+        return;
+      }
       const csv = await canApi.exportPlotCsv();
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
@@ -445,6 +467,11 @@ export function PlotPanel() {
         </button>
 
         <div className="ml-auto flex items-center gap-1.5">
+          {exportToast && (
+            <span className="max-w-[220px] truncate text-[0.75rem] font-medium text-emerald-700 dark:text-emerald-300">
+              {exportToast}
+            </span>
+          )}
           <button
             type="button"
             onClick={handleExportPng}

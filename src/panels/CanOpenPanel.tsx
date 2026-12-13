@@ -43,6 +43,7 @@ export function CanOpenPanel() {
   const [sdoWriteHex, setSdoWriteHex] = useState("0F 00");
   const [sdoBusy, setSdoBusy] = useState(false);
   const [sdoHistory, setSdoHistory] = useState<SdoResultDto[]>([]);
+  const [edsToast, setEdsToast] = useState<string | null>(null);
 
   const edsInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -64,6 +65,24 @@ export function CanOpenPanel() {
       window.clearInterval(timer);
     };
   }, []);
+
+  const handleOpenEdsClick = async () => {
+    if (isTauriRuntime()) {
+      setErrorMsg(null);
+      try {
+        const res = await canApi.pickAndLoadEds();
+        if (res) {
+          setSnap(await canApi.canopenGetSnapshot());
+          setEdsToast(`已导入 ${res.fileName} (${res.encoding})`);
+          window.setTimeout(() => setEdsToast(null), 3000);
+        }
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+      return;
+    }
+    edsInputRef.current?.click();
+  };
 
   const handleLoadEdsFile = async (file: File) => {
     try {
@@ -201,12 +220,17 @@ export function CanOpenPanel() {
         />
         <button
           type="button"
-          onClick={() => edsInputRef.current?.click()}
+          onClick={handleOpenEdsClick}
           className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+          title="使用系统对话框导入 EDS/DCF（自动识别 UTF-8 / GBK）"
         >
           <Upload className="h-3 w-3" />
           导入 EDS
         </button>
+
+        {edsToast && (
+          <span className="font-medium text-emerald-700 dark:text-emerald-300">{edsToast}</span>
+        )}
 
         <button
           type="button"

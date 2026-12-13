@@ -75,6 +75,33 @@ export function ReplayPanel() {
     }
   };
 
+  const handlePickRecordPath = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const p = await canApi.pickRecordSavePath(recFormat);
+      if (p) setRecPath(p);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleOpenReplayDialog = async () => {
+    if (isTauriRuntime()) {
+      setErrorMsg(null);
+      try {
+        const st = await canApi.pickAndLoadReplay();
+        if (st) {
+          setReplay(st);
+          if (st.path) setLoadPath(st.path);
+        }
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   const handleLoadFromPath = async (targetPath: string) => {
     if (!targetPath.trim()) return;
     setErrorMsg(null);
@@ -193,8 +220,19 @@ export function ReplayPanel() {
             placeholder={`输出路径（留空自动生成 recordings/capture_*.${recFormat}）`}
             value={recPath}
             onChange={(e) => setRecPath(e.target.value)}
-            className="min-w-[240px] flex-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-mono-code text-xs outline-none focus:border-sky-500 disabled:opacity-50 dark:border-slate-600 dark:bg-[#141923]"
+            className="min-w-[220px] flex-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-mono-code text-xs outline-none focus:border-sky-500 disabled:opacity-50 dark:border-slate-600 dark:bg-[#141923]"
           />
+
+          <button
+            type="button"
+            disabled={recorder?.active}
+            onClick={handlePickRecordPath}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-200 disabled:opacity-50 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+            title="弹出系统保存对话框选择录制文件路径"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            浏览...
+          </button>
 
           <button
             type="button"
@@ -295,11 +333,12 @@ export function ReplayPanel() {
           />
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={handleOpenReplayDialog}
             className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500"
+            title="使用系统文件对话框直接打开 .asc / .csv / 二进制 .zlog 日志"
           >
             <FileUp className="h-3.5 w-3.5" />
-            导入 .asc / .csv
+            打开日志 (.asc / .csv / .zlog)
           </button>
 
           <input

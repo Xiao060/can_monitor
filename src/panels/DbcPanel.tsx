@@ -9,7 +9,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { canApi } from "../api/canApi";
+import { canApi, isTauriRuntime } from "../api/canApi";
 import { useWorkbench } from "../context/WorkbenchContext";
 import type { DbcMessage, DbcSignal, EncodedDbcFrameDto } from "../types/can";
 
@@ -31,6 +31,7 @@ export function DbcPanel() {
     dbcs,
     loadDemoDbc,
     loadDbcText,
+    pickAndLoadDbc,
     removeDbc,
     setDbcChannel,
     quickAddDbcPlot,
@@ -127,6 +128,18 @@ export function DbcPanel() {
       cancelled = true;
     };
   }, [currentDb, currentMsg, sigValues]);
+
+  const handleOpenDbcClick = async () => {
+    if (isTauriRuntime()) {
+      const res = await pickAndLoadDbc(importChannel);
+      if (res) {
+        setTxToast(`已导入 ${res.fileName} (${res.encoding})`);
+        window.setTimeout(() => setTxToast(null), 3000);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
 
   const handleFileImport = async (file: File) => {
     try {
@@ -235,8 +248,9 @@ export function DbcPanel() {
         />
         <button
           type="button"
-          onClick={() => fileInputRef.current?.click()}
+          onClick={handleOpenDbcClick}
           className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[0.75rem] font-medium text-white hover:bg-sky-500"
+          title="使用系统文件对话框导入 .dbc（自动识别 UTF-8 / UTF-16 / GBK 编码）"
         >
           <Upload className="h-3 w-3" />
           导入 .dbc 文件
@@ -269,11 +283,11 @@ export function DbcPanel() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={handleOpenDbcClick}
               className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
             >
               <Upload className="h-3.5 w-3.5" />
-              选择本地 .dbc 文件
+              选择本地 .dbc 文件（支持 UTF-8 / GBK）
             </button>
             <button
               type="button"

@@ -3,7 +3,9 @@ import type {
   BaudDetectResult,
   CanOpenSnapshotDto,
   DbcDatabase,
+  DbcPickResultDto,
   DeviceEntry,
+  EdsPickResultDto,
   EdsSummaryDto,
   EncodedDbcFrameDto,
   HwFilterConfigDto,
@@ -184,4 +186,18 @@ export const canApi = {
     call<number>("j1939_send_bam", { channel, targetPgn, sa, payload }),
   j1939InjectDemo: (channel: number) =>
     call<J1939SnapshotDto>("j1939_inject_demo", { channel }),
+
+  // Native File Dialogs & GBK/UTF-8 Smart Decoding
+  pickAndLoadDbc: (channel: number | null) =>
+    call<DbcPickResultDto | null>("pick_and_load_dbc", { channel }),
+  pickAndLoadEds: () => call<EdsPickResultDto | null>("pick_and_load_eds"),
+  pickAndLoadReplay: () => call<ReplayStatusDto | null>("pick_and_load_replay"),
+  pickRecordSavePath: (format: LogFormat) =>
+    call<string | null>("pick_record_save_path", { format }),
+  savePlotCsvDialog: () => call<string | null>("save_plot_csv_dialog"),
+  savePngDialog: (dataUrl: string) =>
+    call<string | null>("save_png_dialog", { dataUrl }),
+  saveJsonDialog: (defaultName: string, jsonContent: string) =>
+    call<string | null>("save_json_dialog", { defaultName, jsonContent }),
+  openJsonDialog: () => call<string | null>("open_json_dialog"),
 };

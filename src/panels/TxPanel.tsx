@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, Plus, Repeat, Send, Shuffle, Trash2, Upload, Zap } from "lucide-react";
-import { canApi } from "../api/canApi";
+import { canApi, isTauriRuntime } from "../api/canApi";
 import { useWorkbench } from "../context/WorkbenchContext";
 import {
   CANFD_VALID_LENS,
@@ -210,12 +210,20 @@ export function TxPanel() {
     await updateTriggerRules([...triggerRules, rule]);
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     const payload = JSON.stringify(
       { version: 1, periodicTasks, triggerRules },
       null,
       2
     );
+    if (isTauriRuntime()) {
+      try {
+        await canApi.saveJsonDialog("zqwl-tx-profile.json", payload);
+      } catch (e) {
+        setErrorMsg(`导出方案失败: ${String(e)}`);
+      }
+      return;
+    }
     const blob = new Blob([payload], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -225,17 +233,34 @@ export function TxPanel() {
     URL.revokeObjectURL(url);
   };
 
+  const applyImportedJson = async (text: string) => {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed.periodicTasks)) {
+      await updatePeriodicTasks(parsed.periodicTasks);
+    }
+    if (Array.isArray(parsed.triggerRules)) {
+      await updateTriggerRules(parsed.triggerRules);
+    }
+  };
+
+  const handleOpenImportJson = async () => {
+    if (isTauriRuntime()) {
+      try {
+        const text = await canApi.openJsonDialog();
+        if (text) await applyImportedJson(text);
+      } catch (err) {
+        setErrorMsg(`导入方案失败: ${String(err)}`);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text());
-      if (Array.isArray(parsed.periodicTasks)) {
-        await updatePeriodicTasks(parsed.periodicTasks);
-      }
-      if (Array.isArray(parsed.triggerRules)) {
-        await updateTriggerRules(parsed.triggerRules);
-      }
+      await applyImportedJson(await file.text());
     } catch (err) {
       setErrorMsg(`导入方案失败: ${String(err)}`);
     } finally {
@@ -299,7 +324,7 @@ export function TxPanel() {
           />
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={handleOpenImportJson}
             className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
             title="从 JSON 导入定时列表与触发规则"
           >

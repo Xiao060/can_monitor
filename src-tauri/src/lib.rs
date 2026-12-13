@@ -1,3 +1,5 @@
+mod files;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -104,6 +106,22 @@ struct EncodedDbcFrameDto {
     is_fd: bool,
     dlc: u8,
     data: Vec<u8>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DbcPickResultDto {
+    dbcs: Vec<DbcDatabase>,
+    file_name: String,
+    encoding: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EdsPickResultDto {
+    eds: EdsSummaryDto,
+    file_name: String,
+    encoding: String,
 }
 
 async fn run_blocking<T, F>(f: F) -> Result<T, String>
@@ -791,6 +809,189 @@ fn j1939_inject_demo(state: State<'_, AppState>, channel: u8) -> J1939SnapshotDt
     state.proto.j1939_snapshot()
 }
 
+// ---------- Native File Dialogs & GBK/UTF-8 Smart Decoding ----------
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+async fn pick_and_load_dbc(
+    state: State<'_, AppState>,
+    channel: Option<u8>,
+) -> Result<Option<DbcPickResultDto>, String> {
+    let Some(path) = files::pick_open_file("选择 DBC 数据库文件", "Vector DBC (*.dbc)", &["dbc", "txt"]).await else {
+        return Ok(None);
+    };
+    let dbc = Arc::clone(&state.dbc);
+    run_blocking(move || {
+        let (content, encoding) = files::read_text_file_smart(&path)?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("imported.dbc")
+            .to_string();
+        let mut mgr = dbc.write().unwrap();
+        mgr.add_dbc(file_name.clone(), channel, &content)?;
+        Ok(Some(DbcPickResultDto {
+            dbcs: mgr.list(),
+            file_name,
+            encoding: encoding.to_string(),
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_and_load_eds(state: State<'_, AppState>) -> Result<Option<EdsPickResultDto>, String> {
+    let Some(path) = files::pick_open_file(
+        "选择 CANopen EDS/DCF 文件",
+        "CANopen EDS/DCF (*.eds, *.dcf)",
+        &["eds", "dcf", "ini", "txt"],
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let proto = Arc::clone(&state.proto);
+    run_blocking(move || {
+        let (content, encoding) = files::read_text_file_smart(&path)?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("imported.eds")
+            .to_string();
+        let eds = proto.canopen_load_eds(file_name.clone(), &content)?;
+        Ok(Some(EdsPickResultDto {
+            eds,
+            file_name,
+            encoding: encoding.to_string(),
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_and_load_replay(
+    state: State<'_, AppState>,
+) -> Result<Option<ReplayStatusDto>, String> {
+    let Some(path) = files::pick_open_file(
+        "选择 CAN/CAN-FD 日志文件",
+        "CAN 日志 (*.asc, *.csv, *.zlog)",
+        &["asc", "csv", "zlog", "txt"],
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let replay = Arc::clone(&state.replay);
+    run_blocking(move || {
+        let path_str = path.to_string_lossy().into_owned();
+        let st = replay.lock().unwrap().load_file(&path_str)?;
+        Ok(Some(st))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_record_save_path(format: LogFormat) -> Result<Option<String>, String> {
+    let ext = format.extension();
+    let default_name = format!("capture_{}.{ext}", unix_now_secs());
+    let filter_label = match format {
+        LogFormat::Asc => "Vector ASCII (*.asc)",
+        LogFormat::Csv => "CSV 表格 (*.csv)",
+        LogFormat::Zlog => "ZQWL 二进制日志 (*.zlog)",
+    };
+    let picked = files::pick_save_file("选择录制日志保存路径", &default_name, filter_label, &[ext]).await;
+    Ok(picked.map(|p| {
+        if p.extension().is_none() {
+            p.with_extension(ext).to_string_lossy().into_owned()
+        } else {
+            p.to_string_lossy().into_owned()
+        }
+    }))
+}
+
+#[tauri::command]
+async fn save_plot_csv_dialog(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let default_name = format!("zqwl_plot_{}.csv", unix_now_secs());
+    let Some(path) = files::pick_save_file("导出曲线数据 (CSV)", &default_name, "CSV (*.csv)", &["csv"]).await else {
+        return Ok(None);
+    };
+    let csv = state.plot.read().unwrap().export_csv();
+    run_blocking(move || {
+        let final_path = if path.extension().is_none() {
+            path.with_extension("csv")
+        } else {
+            path
+        };
+        std::fs::write(&final_path, csv.as_bytes())
+            .map_err(|e| format!("写入 CSV 失败: {e}"))?;
+        Ok(Some(final_path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_png_dialog(data_url: String) -> Result<Option<String>, String> {
+    let default_name = format!("zqwl_plot_{}.png", unix_now_secs());
+    let Some(path) = files::pick_save_file("导出曲线截图 (PNG)", &default_name, "PNG 图像 (*.png)", &["png"]).await else {
+        return Ok(None);
+    };
+    run_blocking(move || {
+        let bytes = files::decode_data_url_base64(&data_url)?;
+        let final_path = if path.extension().is_none() {
+            path.with_extension("png")
+        } else {
+            path
+        };
+        std::fs::write(&final_path, &bytes).map_err(|e| format!("写入 PNG 失败: {e}"))?;
+        Ok(Some(final_path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_json_dialog(
+    default_name: String,
+    json_content: String,
+) -> Result<Option<String>, String> {
+    let name = if default_name.trim().is_empty() {
+        "zqwl_tx_preset.json".to_string()
+    } else {
+        default_name
+    };
+    let Some(path) = files::pick_save_file("保存发送方案 (JSON)", &name, "JSON (*.json)", &["json"]).await else {
+        return Ok(None);
+    };
+    run_blocking(move || {
+        let final_path = if path.extension().is_none() {
+            path.with_extension("json")
+        } else {
+            path
+        };
+        std::fs::write(&final_path, json_content.as_bytes())
+            .map_err(|e| format!("保存 JSON 失败: {e}"))?;
+        Ok(Some(final_path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_json_dialog() -> Result<Option<String>, String> {
+    let Some(path) = files::pick_open_file("导入发送方案 (JSON)", "JSON (*.json)", &["json"]).await else {
+        return Ok(None);
+    };
+    run_blocking(move || {
+        let (content, _enc) = files::read_text_file_smart(&path)?;
+        Ok(Some(content))
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -862,6 +1063,14 @@ pub fn run() {
             j1939_request_pgn,
             j1939_send_bam,
             j1939_inject_demo,
+            pick_and_load_dbc,
+            pick_and_load_eds,
+            pick_and_load_replay,
+            pick_record_save_path,
+            save_plot_csv_dialog,
+            save_png_dialog,
+            save_json_dialog,
+            open_json_dialog,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { .. } if window.label() == "main" => {

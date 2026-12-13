@@ -183,6 +183,7 @@ interface WorkbenchContextValue {
   refreshDbcs: () => Promise<void>;
   loadDemoDbc: (channel?: number | null) => Promise<void>;
   loadDbcText: (name: string, channel: number | null, content: string) => Promise<void>;
+  pickAndLoadDbc: (channel: number | null) => Promise<{ fileName: string; encoding: string } | null>;
   removeDbc: (dbId: string) => Promise<void>;
   setDbcChannel: (dbId: string, channel: number | null) => Promise<void>;
   plotSeries: PlotSeriesDef[];
@@ -498,6 +499,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [broadcastDataSync]
   );
 
+  const pickAndLoadDbc = useCallback(
+    async (channel: number | null) => {
+      setErrorMsg(null);
+      try {
+        const res = await canApi.pickAndLoadDbc(channel);
+        if (!res) return null;
+        setDbcs(res.dbcs);
+        broadcastDataSync("dbc");
+        return { fileName: res.fileName, encoding: res.encoding };
+      } catch (e) {
+        setErrorMsg(String(e));
+        return null;
+      }
+    },
+    [broadcastDataSync]
+  );
+
   const removeDbc = useCallback(
     async (dbId: string) => {
       try {
@@ -782,6 +800,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         refreshDbcs,
         loadDemoDbc,
         loadDbcText,
+        pickAndLoadDbc,
         removeDbc,
         setDbcChannel,
         plotSeries,
