@@ -8,4 +8,9 @@
 /packaging/arch/src
 /packaging/arch/*.pkg.tar.*
 *.log
+*.asc
+*.zlog
+.env
+.env.*
+local-api.json
 .DS_Store
