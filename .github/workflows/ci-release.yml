@@ -66,6 +66,7 @@ jobs:
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('ZQWL CANFD Pro {0}', github.ref_name) || '' }}
           releaseDraft: true
+          uploadPlainBinary: ${{ matrix.target == 'windows' }}
           args: --verbose
 
       - name: Upload build artifacts
@@ -73,6 +74,7 @@ jobs:
         with:
           name: zqwl-canfd-pro-${{ matrix.target }}
           path: |
+            target/release/zqwl-canfd-pro.exe
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
