@@ -168,7 +168,7 @@ export function CanOpenPanel() {
               key={id}
               type="button"
               onClick={() => setSubTab(id)}
-              className={`px-2.5 py-0.5 text-[11px] font-medium ${
+              className={`px-2.5 py-0.5 text-[0.75rem] font-medium ${
                 subTab === id
                   ? "bg-emerald-600 text-white"
                   : "bg-white text-slate-800 hover:bg-slate-200 dark:bg-[#253044] dark:text-slate-100"
@@ -202,7 +202,7 @@ export function CanOpenPanel() {
         <button
           type="button"
           onClick={() => edsInputRef.current?.click()}
-          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
         >
           <Upload className="h-3 w-3" />
           导入 EDS
@@ -211,7 +211,7 @@ export function CanOpenPanel() {
         <button
           type="button"
           onClick={handleLoadDemoEds}
-          className="inline-flex items-center gap-1 rounded border border-teal-500/50 bg-teal-500/15 px-2 py-0.5 text-[11px] text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
+          className="inline-flex items-center gap-1 rounded border border-teal-500/50 bg-teal-500/15 px-2 py-0.5 text-[0.75rem] text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
         >
           示例 EDS
         </button>
@@ -219,7 +219,7 @@ export function CanOpenPanel() {
         <button
           type="button"
           onClick={handleInjectDemo}
-          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500"
+          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[0.75rem] font-medium text-white hover:bg-sky-500"
           title="注入模拟心跳、TPDO1、EMCY、SDO 报文用于演示"
         >
           <Sparkles className="h-3 w-3" />
@@ -229,7 +229,7 @@ export function CanOpenPanel() {
         <button
           type="button"
           onClick={() => canApi.canopenClear()}
-          className="ml-auto inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+          className="ml-auto inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
         >
           <Trash2 className="h-3 w-3" />
           清空
@@ -239,7 +239,7 @@ export function CanOpenPanel() {
       {/* NMT Master Control Strip */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-300 bg-slate-50 px-3 py-1.5 dark:border-slate-700 dark:bg-[#171d29]">
         <span className="font-semibold text-slate-700 dark:text-slate-200">NMT 主站控制:</span>
-        <label className="flex items-center gap-1 text-[11px]">
+        <label className="flex items-center gap-1 text-[0.75rem]">
           <span>Node-ID (0=全部)</span>
           <input
             type="number"
@@ -261,7 +261,7 @@ export function CanOpenPanel() {
             key={b.cmd}
             type="button"
             onClick={() => handleSendNmt(b.cmd)}
-            className={`rounded px-2 py-0.5 text-[11px] font-medium ${b.cls}`}
+            className={`rounded px-2 py-0.5 text-[0.75rem] font-medium ${b.cls}`}
           >
             {b.label}
           </button>
@@ -269,7 +269,7 @@ export function CanOpenPanel() {
         <button
           type="button"
           onClick={() => canApi.canopenSendSync(channel).catch((e) => setErrorMsg(String(e)))}
-          className="ml-auto inline-flex items-center gap-1 rounded border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-500/25 dark:text-sky-300"
+          className="ml-auto inline-flex items-center gap-1 rounded border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 text-[0.75rem] font-medium text-sky-800 hover:bg-sky-500/25 dark:text-sky-300"
         >
           <RefreshCw className="h-3 w-3" />
           发送 SYNC (0x080)
@@ -283,12 +283,12 @@ export function CanOpenPanel() {
             <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-600 dark:text-slate-300">
               <Cpu className="h-9 w-9 text-slate-400" />
               <div className="font-semibold">尚未检测到 CANopen 节点</div>
-              <div className="text-[11px]">
+              <div className="text-[0.75rem]">
                 收到任意 0x700+ID 心跳、PDO、SDO 或 EMCY 报文时会自动识别节点；也可点击上方“示例流量”预览
               </div>
             </div>
           ) : (
-            <table className="w-full border-collapse font-mono-code text-[11px]">
+            <table className="w-full border-collapse font-mono-code text-[0.75rem]">
               <thead>
                 <tr className="border-b border-slate-300 bg-slate-100 text-left font-sans text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
                   <th className="px-2 py-1.5">通道</th>
@@ -313,7 +313,7 @@ export function CanOpenPanel() {
                     </td>
                     <td className="px-2 py-1.5">
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded px-1.5 py-0.5 text-[0.6875rem] font-semibold ${
                           n.nmtState.includes("Operational") && !n.nmtState.includes("Pre-")
                             ? "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
                             : n.nmtState.includes("Pre-Operational")
@@ -411,13 +411,13 @@ export function CanOpenPanel() {
               </div>
 
               <div className="min-h-0 flex-1 overflow-auto rounded border border-slate-300 p-2 dark:border-slate-700">
-                <div className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <div className="mb-1 text-[0.75rem] font-semibold text-slate-600 dark:text-slate-300">
                   SDO 执行记录
                 </div>
                 {sdoHistory.length === 0 ? (
                   <div className="py-6 text-center text-slate-500">暂无 SDO 交互记录</div>
                 ) : (
-                  <div className="space-y-1.5 font-mono-code text-[11px]">
+                  <div className="space-y-1.5 font-mono-code text-[0.75rem]">
                     {sdoHistory.map((h, i) => (
                       <div
                         key={i}
@@ -433,7 +433,7 @@ export function CanOpenPanel() {
                             {h.subIndex.toString(16).toUpperCase().padStart(2, "0")}{" "}
                             {h.objectName ? `[${h.objectName}]` : ""}
                           </span>
-                          <span className="text-[10px] text-slate-500">
+                          <span className="text-[0.6875rem] text-slate-500">
                             {h.elapsedMs.toFixed(1)} ms
                           </span>
                         </div>
@@ -460,7 +460,7 @@ export function CanOpenPanel() {
                     点击上方“导入 EDS”或“示例 EDS”加载对象字典，点击条目自动填入 SDO 索引
                   </div>
                 ) : (
-                  <div className="space-y-0.5 font-mono-code text-[11px]">
+                  <div className="space-y-0.5 font-mono-code text-[0.75rem]">
                     {eds.entries.map((e) => (
                       <div
                         key={`${e.index}:${e.subIndex}`}
@@ -477,8 +477,8 @@ export function CanOpenPanel() {
                         <span className="flex-1 truncate font-sans text-slate-900 dark:text-slate-100">
                           {e.name}
                         </span>
-                        <span className="text-[10px] text-slate-500">{e.dataType}</span>
-                        <span className="rounded bg-slate-200 px-1 text-[10px] dark:bg-slate-700">
+                        <span className="text-[0.6875rem] text-slate-500">{e.dataType}</span>
+                        <span className="rounded bg-slate-200 px-1 text-[0.6875rem] dark:bg-slate-700">
                           {e.accessType}
                         </span>
                       </div>
@@ -491,7 +491,7 @@ export function CanOpenPanel() {
         )}
 
         {subTab === "events" && (
-          <table className="w-full border-collapse font-mono-code text-[11px]">
+          <table className="w-full border-collapse font-mono-code text-[0.75rem]">
             <thead>
               <tr className="border-b border-slate-300 bg-slate-100 text-left font-sans text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
                 <th className="px-2 py-1">通道</th>
@@ -514,7 +514,7 @@ export function CanOpenPanel() {
                   </td>
                   <td className="px-2 py-1">
                     <span
-                      className={`rounded px-1.5 py-0 text-[10px] font-semibold ${
+                      className={`rounded px-1.5 py-0 text-[0.6875rem] font-semibold ${
                         ev.service === "Emcy"
                           ? "bg-rose-500/20 text-rose-700 dark:text-rose-300"
                           : ev.service === "Heartbeat"

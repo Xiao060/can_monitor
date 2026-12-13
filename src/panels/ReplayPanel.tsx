@@ -170,7 +170,7 @@ export function ReplayPanel() {
             />
             流式无阻塞录制（独立 I/O 线程写入）
           </div>
-          <span className="text-[11px] text-slate-600 dark:text-slate-300">
+          <span className="text-[0.75rem] text-slate-600 dark:text-slate-300">
             支持 Vector .asc / .csv / 高速二进制 .zlog
           </span>
         </div>
@@ -220,7 +220,7 @@ export function ReplayPanel() {
         </div>
 
         {/* Recorder Live Stats */}
-        <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded border border-slate-300/80 bg-white px-2.5 py-1.5 font-mono-code text-[11px] dark:border-slate-700 dark:bg-[#141923]">
+        <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded border border-slate-300/80 bg-white px-2.5 py-1.5 font-mono-code text-[0.75rem] dark:border-slate-700 dark:bg-[#141923]">
           <span>
             状态:{" "}
             <strong
@@ -257,7 +257,7 @@ export function ReplayPanel() {
             <button
               type="button"
               onClick={() => handleLoadFromPath(lastRecordedPath)}
-              className="ml-auto rounded bg-sky-600 px-2 py-0.5 font-sans text-[11px] font-medium text-white hover:bg-sky-500"
+              className="ml-auto rounded bg-sky-600 px-2 py-0.5 font-sans text-[0.75rem] font-medium text-white hover:bg-sky-500"
             >
               载入到下方回放
             </button>
@@ -273,7 +273,7 @@ export function ReplayPanel() {
             日志回放引擎（离线注入监控/曲线 或 物理总线重放）
           </div>
           {replay?.loaded && (
-            <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono-code text-[11px] font-semibold text-sky-800 dark:text-sky-300">
+            <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono-code text-[0.75rem] font-semibold text-sky-800 dark:text-sky-300">
               {replay.format?.toUpperCase()} · {replay.totalFrames.toLocaleString()} 帧 ·{" "}
               {replay.durationSec.toFixed(2)}s
             </span>
@@ -327,7 +327,7 @@ export function ReplayPanel() {
             <button
               type="button"
               onClick={() => syncOptions(speed, loopEnabled, false)}
-              className={`px-2.5 py-1 text-[11px] font-medium ${
+              className={`px-2.5 py-1 text-[0.75rem] font-medium ${
                 !sendToBus
                   ? "bg-teal-600 text-white"
                   : "bg-white text-slate-800 hover:bg-slate-200 dark:bg-[#253044] dark:text-slate-200"
@@ -338,7 +338,7 @@ export function ReplayPanel() {
             <button
               type="button"
               onClick={() => syncOptions(speed, loopEnabled, true)}
-              className={`px-2.5 py-1 text-[11px] font-medium ${
+              className={`px-2.5 py-1 text-[0.75rem] font-medium ${
                 sendToBus
                   ? "bg-amber-600 text-white"
                   : "bg-white text-slate-800 hover:bg-slate-200 dark:bg-[#253044] dark:text-slate-200"
@@ -379,7 +379,7 @@ export function ReplayPanel() {
         </div>
 
         {sendToBus && (
-          <div className="mt-2 flex items-center gap-2 rounded border border-amber-500/50 bg-amber-500/15 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+          <div className="mt-2 flex items-center gap-2 rounded border border-amber-500/50 bg-amber-500/15 px-2.5 py-1.5 text-[0.75rem] text-amber-800 dark:text-amber-200">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             物理总线重放模式将向已启动的实机/Mock 通道真实发帧；
             {!status?.running && " 当前通道尚未启动，请先启动通道。"}
@@ -388,7 +388,7 @@ export function ReplayPanel() {
 
         {/* Transport & Progress Bar */}
         <div className="mt-3 rounded border border-slate-300 bg-white p-3 dark:border-slate-700 dark:bg-[#141923]">
-          <div className="mb-2 flex items-center justify-between font-mono-code text-[11px]">
+          <div className="mb-2 flex items-center justify-between font-mono-code text-[0.75rem]">
             <span className="truncate text-slate-700 dark:text-slate-300">
               {replay?.path ?? "未加载日志文件"}
             </span>
@@ -454,7 +454,7 @@ export function ReplayPanel() {
             </button>
 
             {replay?.lastError && (
-              <span className="ml-auto text-[11px] font-medium text-rose-600 dark:text-rose-400">
+              <span className="ml-auto text-[0.75rem] font-medium text-rose-600 dark:text-rose-400">
                 {replay.lastError}
               </span>
             )}

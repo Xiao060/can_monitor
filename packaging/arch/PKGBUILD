@@ -18,7 +18,7 @@ build() {
   cd "$_srcdir"
   npm ci
   npm run build
-  cargo build --release -p zqwl-canfd-pro
+  cargo build --release -p zqwl-canfd-pro --features custom-protocol
 }
 
 package() {

@@ -252,7 +252,7 @@ export function UdsPanel() {
         </select>
 
         <label className="flex items-center gap-1 font-mono-code">
-          <span className="font-sans text-[11px] text-slate-600 dark:text-slate-300">Req:0x</span>
+          <span className="font-sans text-[0.75rem] text-slate-600 dark:text-slate-300">Req:0x</span>
           <input
             value={txIdHex}
             onChange={(e) => setTxIdHex(e.target.value)}
@@ -261,7 +261,7 @@ export function UdsPanel() {
         </label>
 
         <label className="flex items-center gap-1 font-mono-code">
-          <span className="font-sans text-[11px] text-slate-600 dark:text-slate-300">Resp:0x</span>
+          <span className="font-sans text-[0.75rem] text-slate-600 dark:text-slate-300">Resp:0x</span>
           <input
             value={rxIdHex}
             onChange={(e) => setRxIdHex(e.target.value)}
@@ -269,7 +269,7 @@ export function UdsPanel() {
           />
         </label>
 
-        <label className="flex cursor-pointer items-center gap-1 text-[11px]">
+        <label className="flex cursor-pointer items-center gap-1 text-[0.75rem]">
           <input
             type="checkbox"
             checked={cfg.isExtended}
@@ -278,7 +278,7 @@ export function UdsPanel() {
           EXT
         </label>
 
-        <label className="flex cursor-pointer items-center gap-1 text-[11px]">
+        <label className="flex cursor-pointer items-center gap-1 text-[0.75rem]">
           <input
             type="checkbox"
             checked={cfg.isFd}
@@ -299,7 +299,7 @@ export function UdsPanel() {
           <select
             value={cfg.txDl}
             onChange={(e) => setCfg({ ...cfg, txDl: Number(e.target.value) })}
-            className="rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[11px] dark:border-slate-600 dark:bg-[#141923]"
+            className="rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[0.75rem] dark:border-slate-600 dark:bg-[#141923]"
             title="ISO-TP CAN-FD 最大单帧长度 TX_DL"
           >
             {[8, 12, 16, 20, 24, 32, 48, 64].map((dl) => (
@@ -310,7 +310,7 @@ export function UdsPanel() {
           </select>
         )}
 
-        <label className="flex items-center gap-1 font-mono-code text-[11px]">
+        <label className="flex items-center gap-1 font-mono-code text-[0.75rem]">
           <span className="font-sans text-slate-600 dark:text-slate-300">Pad:0x</span>
           <input
             value={padHex}
@@ -323,7 +323,7 @@ export function UdsPanel() {
           <button
             type="button"
             onClick={handleToggleVirtualEcu}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
               virtualEcu
                 ? "bg-teal-600 text-white"
                 : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
@@ -337,7 +337,7 @@ export function UdsPanel() {
           <button
             type="button"
             onClick={handleToggleTesterPresent}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
               tpStatus.active
                 ? "bg-emerald-600 text-white"
                 : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
@@ -354,7 +354,7 @@ export function UdsPanel() {
             value={tpIntervalMs}
             disabled={tpStatus.active}
             onChange={(e) => setTpIntervalMs(Number(e.target.value) || 2000)}
-            className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[11px] disabled:opacity-50 dark:border-slate-600 dark:bg-[#141923]"
+            className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[0.75rem] disabled:opacity-50 dark:border-slate-600 dark:bg-[#141923]"
             title="TesterPresent 周期 (ms)"
           />
         </div>
@@ -362,7 +362,7 @@ export function UdsPanel() {
 
       {/* Row 2: Quick Service Templates */}
       <div className="flex flex-wrap items-center gap-1 border-b border-slate-300 bg-slate-50 px-3 py-1.5 dark:border-slate-700 dark:bg-[#171d29]">
-        <span className="mr-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+        <span className="mr-1 text-[0.75rem] font-semibold text-slate-600 dark:text-slate-300">
           常用服务:
         </span>
         {QUICK_SERVICES.map((svc) => (
@@ -375,7 +375,7 @@ export function UdsPanel() {
               sendPayload(parseHexBytes(svc.hex)!, svc.label);
             }}
             title={`${svc.desc} (${svc.hex})`}
-            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:border-sky-500 hover:bg-sky-500/15 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
+            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:border-sky-500 hover:bg-sky-500/15 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
           >
             {svc.label}
           </button>
@@ -383,7 +383,7 @@ export function UdsPanel() {
         <button
           type="button"
           onClick={() => setShowSeq((v) => !v)}
-          className={`ml-auto inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+          className={`ml-auto inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
             showSeq
               ? "bg-indigo-600 text-white"
               : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
@@ -405,7 +405,7 @@ export function UdsPanel() {
               type="button"
               disabled={busy}
               onClick={handleRunSequence}
-              className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 text-[0.75rem] font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
             >
               <Play className="h-3 w-3 fill-current" />
               执行全部 ({seqRows.length} 步)
@@ -417,7 +417,7 @@ export function UdsPanel() {
                 key={idx}
                 className="flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 dark:border-slate-600 dark:bg-[#141923]"
               >
-                <span className="font-mono-code text-[10px] text-slate-500">#{idx + 1}</span>
+                <span className="font-mono-code text-[0.6875rem] text-slate-500">#{idx + 1}</span>
                 <input
                   value={row.name}
                   onChange={(e) =>
@@ -425,7 +425,7 @@ export function UdsPanel() {
                       prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
                     )
                   }
-                  className="w-32 rounded border border-slate-300 bg-transparent px-1 py-0.5 text-[11px] dark:border-slate-600"
+                  className="w-32 rounded border border-slate-300 bg-transparent px-1 py-0.5 text-[0.75rem] dark:border-slate-600"
                 />
                 <input
                   value={row.hex}
@@ -434,7 +434,7 @@ export function UdsPanel() {
                       prev.map((x, i) => (i === idx ? { ...x, hex: e.target.value } : x))
                     )
                   }
-                  className="flex-1 rounded border border-slate-300 bg-transparent px-1.5 py-0.5 font-mono-code text-[11px] uppercase dark:border-slate-600"
+                  className="flex-1 rounded border border-slate-300 bg-transparent px-1.5 py-0.5 font-mono-code text-[0.75rem] uppercase dark:border-slate-600"
                 />
                 <input
                   type="number"
@@ -447,7 +447,7 @@ export function UdsPanel() {
                       )
                     )
                   }
-                  className="w-12 rounded border border-slate-300 bg-transparent px-1 py-0.5 font-mono-code text-[11px] dark:border-slate-600"
+                  className="w-12 rounded border border-slate-300 bg-transparent px-1 py-0.5 font-mono-code text-[0.75rem] dark:border-slate-600"
                   title="步骤后延时 ms"
                 />
               </div>
@@ -483,7 +483,7 @@ export function UdsPanel() {
           <select
             value={secAlgo}
             onChange={(e) => setSecAlgo(e.target.value as SecurityAlgo)}
-            className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] dark:border-slate-600 dark:bg-[#141923]"
+            className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[0.75rem] dark:border-slate-600 dark:bg-[#141923]"
           >
             <option value="xorMask">XOR Mask</option>
             <option value="addMask">ADD Mask</option>
@@ -493,14 +493,14 @@ export function UdsPanel() {
           <input
             value={secMaskHex}
             onChange={(e) => setSecMaskHex(e.target.value)}
-            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono-code text-[11px] uppercase dark:border-slate-600 dark:bg-[#141923]"
+            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono-code text-[0.75rem] uppercase dark:border-slate-600 dark:bg-[#141923]"
             title="安全算法 32-bit Mask (默认 A55AC33C 匹配内置模拟 ECU)"
           />
           <button
             type="button"
             disabled={busy || lastSeed.length === 0}
             onClick={handleAutoUnlock27}
-            className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[0.75rem] font-medium text-white hover:bg-amber-500 disabled:opacity-40"
             title={
               lastSeed.length > 0
                 ? `基于 Seed [${fmtHex(lastSeed)}] 计算并发送 27 02 Key`
@@ -515,7 +515,7 @@ export function UdsPanel() {
         <button
           type="button"
           onClick={() => setLogs([])}
-          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[0.75rem] hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
         >
           <Trash2 className="h-3 w-3" />
           清记录
@@ -528,7 +528,7 @@ export function UdsPanel() {
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-slate-600 dark:text-slate-300">
             <Stethoscope className="h-9 w-9 text-slate-400" />
             <div className="font-semibold">等待发送 UDS 诊断请求</div>
-            <div className="max-w-md text-[11px]">
+            <div className="max-w-md text-[0.75rem]">
               无实车时可点击右上角 <strong>模拟 ECU: OFF → ON</strong>，随后点击“22 F1 90 读 VIN”或“19 02 FF 读 DTC”即可体验真实 ISO-TP 多帧重组、NRC 释义与 0x27 安全解锁（原始帧同步显示在监控面板）。
             </div>
           </div>
@@ -547,7 +547,7 @@ export function UdsPanel() {
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold text-white ${
+                    className={`rounded px-1.5 py-0.5 text-[0.6875rem] font-bold text-white ${
                       res.error
                         ? "bg-rose-600"
                         : res.isPositive
@@ -561,12 +561,12 @@ export function UdsPanel() {
                     {title ?? res.reqSidName}
                   </span>
                   <span className="text-slate-700 dark:text-slate-200">— {res.summary}</span>
-                  <span className="ml-auto font-mono-code text-[10px] text-slate-600 dark:text-slate-300">
+                  <span className="ml-auto font-mono-code text-[0.6875rem] text-slate-600 dark:text-slate-300">
                     TX:{res.txFrames}帧 · RX:{res.rxFrames}帧 · {res.elapsedMs.toFixed(1)} ms
                   </span>
                 </div>
 
-                <div className="mt-1.5 grid grid-cols-1 gap-1 font-mono-code text-[11px]">
+                <div className="mt-1.5 grid grid-cols-1 gap-1 font-mono-code text-[0.75rem]">
                   <div className="flex gap-2">
                     <span className="w-8 shrink-0 font-bold text-amber-700 dark:text-amber-300">
                       TX:
@@ -589,10 +589,10 @@ export function UdsPanel() {
 
                 {res.dtcs.length > 0 && (
                   <div className="mt-2 rounded border border-slate-300 bg-white p-2 dark:border-slate-700 dark:bg-[#141923]">
-                    <div className="mb-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                    <div className="mb-1 text-[0.6875rem] font-semibold text-slate-600 dark:text-slate-300">
                       解码故障码列表 ({res.dtcs.length} 条)
                     </div>
-                    <div className="space-y-1 font-mono-code text-[11px]">
+                    <div className="space-y-1 font-mono-code text-[0.75rem]">
                       {res.dtcs.map((d, idx) => (
                         <div key={idx} className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-rose-600 dark:text-rose-400">
@@ -605,7 +605,7 @@ export function UdsPanel() {
                             {d.flags.map((fl) => (
                               <span
                                 key={fl}
-                                className="rounded bg-amber-500/20 px-1.5 py-0 font-sans text-[10px] text-amber-800 dark:text-amber-300"
+                                className="rounded bg-amber-500/20 px-1.5 py-0 font-sans text-[0.6875rem] text-amber-800 dark:text-amber-300"
                               >
                                 {fl}
                               </span>

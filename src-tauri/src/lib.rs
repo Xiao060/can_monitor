@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Emitter, Manager, State, WindowEvent};
 use zqwl_core::CustomTiming;
 use zqwl_core::store::{
     FrameStore, MergeRowDto, MergeSnapshotDto, TraceFilter, TraceRowDto, TraceWindowDto,
@@ -863,6 +863,24 @@ pub fn run() {
             j1939_send_bam,
             j1939_inject_demo,
         ])
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+                for (label, w) in window.app_handle().webview_windows() {
+                    if label != "main" {
+                        let _ = w.close();
+                    }
+                }
+            }
+            WindowEvent::Destroyed => {
+                if let Some(panel_id) = window.label().strip_prefix("panel-") {
+                    let _ = window.app_handle().emit(
+                        "zqwl:detached-changed",
+                        serde_json::json!({ "panelId": panel_id, "detached": false }),
+                    );
+                }
+            }
+            _ => {}
+        })
         .run(tauri::generate_context!())
         .expect("error while running ZQWL CAN-FD Pro");
 }

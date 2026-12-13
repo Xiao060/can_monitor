@@ -27,7 +27,7 @@ import type {
   TraceRowDto,
 } from "../types/can";
 
-const ROW_HEIGHT = 24;
+const BASE_ROW_HEIGHT = 26;
 const OVERSCAN = 15;
 const CHANGE_FLASH_MS = 700;
 
@@ -76,7 +76,10 @@ export function TracePanel() {
     loadDemoDbc,
     quickAddDbcPlot,
     focusPanel,
+    fontScale,
   } = useWorkbench();
+
+  const rowHeight = Math.round(BASE_ROW_HEIGHT * fontScale);
 
   const [viewMode, setViewMode] = useState<"trace" | "merge">("trace");
   const [showDbc, setShowDbc] = useState(true);
@@ -122,9 +125,13 @@ export function TracePanel() {
   const virtualizer = useVirtualizer({
     count: viewMode === "trace" ? totalRows : 0,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: OVERSCAN,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowHeight, virtualizer]);
 
   const toggleMergeExpand = (key: string) => {
     setExpandedMergeKeys((prev) => {
@@ -234,7 +241,7 @@ export function TracePanel() {
     if (viewMode !== "trace") return;
     const el = scrollRef.current;
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < ROW_HEIGHT * 3;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight * 3;
     if (!nearBottom && autoScroll) {
       setAutoScroll(false);
     }
@@ -298,7 +305,7 @@ export function TracePanel() {
           <button
             type="button"
             onClick={() => setViewMode("trace")}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[0.75rem] font-medium ${
               viewMode === "trace"
                 ? "bg-sky-600 text-white"
                 : "bg-white text-slate-800 hover:bg-slate-200 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
@@ -310,7 +317,7 @@ export function TracePanel() {
           <button
             type="button"
             onClick={() => setViewMode("merge")}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[0.75rem] font-medium ${
               viewMode === "merge"
                 ? "bg-sky-600 text-white"
                 : "bg-white text-slate-800 hover:bg-slate-200 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
@@ -369,7 +376,7 @@ export function TracePanel() {
         </div>
 
         <label
-          className="flex cursor-pointer items-center gap-1 text-[11px] text-slate-700 dark:text-slate-200"
+          className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-200"
           title="勾选后排除匹配的 ID（黑名单过滤）"
         >
           <input
@@ -430,7 +437,7 @@ export function TracePanel() {
             <button
               type="button"
               onClick={() => loadDemoDbc(null)}
-              className="inline-flex items-center gap-1 rounded border border-teal-500/50 bg-teal-500/15 px-2 py-0.5 text-[11px] font-medium text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
+              className="inline-flex items-center gap-1 rounded border border-teal-500/50 bg-teal-500/15 px-2 py-0.5 text-[0.75rem] font-medium text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
               title="一键加载内置示例 DBC（匹配 0x100 / 0x181 / 0x18FEF100）"
             >
               <Database className="h-3 w-3" />
@@ -440,7 +447,7 @@ export function TracePanel() {
             <button
               type="button"
               onClick={() => setShowDbc((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
                 showDbc
                   ? "bg-teal-600 text-white"
                   : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
@@ -456,13 +463,13 @@ export function TracePanel() {
             <button
               type="button"
               onClick={() => setTsMode((m) => (m === "rel" ? "delta" : "rel"))}
-              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
             >
               {tsMode === "rel" ? "相对时间" : "增量 Δt"}
             </button>
           )}
 
-          <span className="font-mono-code text-[11px] text-slate-700 dark:text-slate-200">
+          <span className="font-mono-code text-[0.75rem] text-slate-700 dark:text-slate-200">
             {viewMode === "trace"
               ? `${totalRows.toLocaleString()} / ${totalUnfiltered.toLocaleString()}`
               : `${mergeRows.length} 组`}
@@ -472,7 +479,7 @@ export function TracePanel() {
             <button
               type="button"
               onClick={() => setAutoScroll((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
                 autoScroll
                   ? "bg-sky-600 text-white"
                   : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
@@ -486,7 +493,7 @@ export function TracePanel() {
           <button
             type="button"
             onClick={() => setPaused((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
               paused
                 ? "bg-amber-600 text-white"
                 : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
@@ -507,7 +514,7 @@ export function TracePanel() {
               prevEpochsRef.current.clear();
               flashTimesRef.current.clear();
             }}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
           >
             <Trash2 className="h-3 w-3" />
             清空
@@ -517,7 +524,7 @@ export function TracePanel() {
 
       {/* Table Header */}
       {viewMode === "trace" ? (
-        <div className="grid grid-cols-[68px_104px_54px_42px_94px_118px_40px_1fr_210px] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[11px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
+        <div className="grid grid-cols-[4.5rem_7.25rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
           <span>序号</span>
           <span>{tsMode === "rel" ? "时间戳 (s.ms.us)" : "增量 Δt"}</span>
           <span>通道</span>
@@ -529,7 +536,7 @@ export function TracePanel() {
           <span>{showDbc && dbcs.length > 0 ? "DBC 解码 / ASCII" : "ASCII"}</span>
         </div>
       ) : (
-        <div className="grid grid-cols-[24px_54px_42px_94px_118px_40px_72px_92px_1fr_170px] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[11px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
+        <div className="grid grid-cols-[1.6rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_4.8rem_6.2rem_1fr_11rem] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
           <span />
           <span>通道</span>
           <span>方向</span>
@@ -547,7 +554,7 @@ export function TracePanel() {
       <div
         ref={scrollRef}
         onWheel={handleUserWheel}
-        className="relative flex-1 overflow-auto font-mono-code text-[12px]"
+        className="relative flex-1 overflow-auto font-mono-code text-[0.8125rem]"
       >
         {(viewMode === "trace" ? totalRows : mergeRows.length) === 0 ? (
           <div className="flex h-full items-center justify-center text-slate-600 dark:text-slate-300">
@@ -568,7 +575,7 @@ export function TracePanel() {
                       top: 0,
                       left: 0,
                       width: "100%",
-                      height: `${ROW_HEIGHT}px`,
+                      height: `${rowHeight}px`,
                       transform: `translateY(${vItem.start}px)`,
                     }}
                     className="flex items-center px-2 text-slate-500/40"
@@ -589,10 +596,10 @@ export function TracePanel() {
                     top: 0,
                     left: 0,
                     width: "100%",
-                    height: `${ROW_HEIGHT}px`,
+                    height: `${rowHeight}px`,
                     transform: `translateY(${vItem.start}px)`,
                   }}
-                  className={`grid cursor-pointer grid-cols-[68px_104px_54px_42px_94px_118px_40px_1fr_210px] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
+                  className={`grid cursor-pointer grid-cols-[4.5rem_7.25rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
                     isSelected
                       ? "bg-sky-500/25"
                       : hl
@@ -610,7 +617,7 @@ export function TracePanel() {
                   </span>
                   <span>
                     <span
-                      className={`inline-block rounded px-1.5 py-0 text-[10px] font-bold ${
+                      className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${
                         row.channel === 0
                           ? "bg-sky-500/20 text-sky-800 dark:text-sky-300"
                           : "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
@@ -631,7 +638,7 @@ export function TracePanel() {
                   <span className="font-semibold text-slate-950 dark:text-white">
                     {formatId(row.id, row.isExtended)}
                   </span>
-                  <span className="flex items-center gap-1 text-[10px]">
+                  <span className="flex items-center gap-1 text-[0.6875rem]">
                     <span
                       className={`rounded px-1 font-medium ${
                         row.isFd
@@ -662,7 +669,7 @@ export function TracePanel() {
                     {formatHexGrouped(row.data)}
                   </span>
                   <span
-                    className="truncate text-[11px]"
+                    className="truncate text-[0.75rem]"
                     title={
                       dec
                         ? `${dec.messageName}: ${dec.signals.map((s) => `${s.name}=${s.formatted}`).join(", ")}`
@@ -671,7 +678,7 @@ export function TracePanel() {
                   >
                     {dec ? (
                       <span className="inline-flex items-center gap-1">
-                        <span className="rounded bg-teal-500/20 px-1 font-sans text-[10px] font-semibold text-teal-800 dark:text-teal-300">
+                        <span className="rounded bg-teal-500/20 px-1 font-sans text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
                           {dec.messageName}
                         </span>
                         <span className="text-slate-700 dark:text-slate-200">
@@ -703,7 +710,7 @@ export function TracePanel() {
                 <div key={row.key}>
                   <div
                     onClick={() => setSelectedMergeKey(row.key)}
-                    className={`grid h-6 cursor-pointer grid-cols-[24px_54px_42px_94px_118px_40px_72px_92px_1fr_170px] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
+                    className={`grid min-h-[var(--trace-row-height)] cursor-pointer grid-cols-[1.6rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_4.8rem_6.2rem_1fr_11rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
                       isSelected
                         ? "bg-sky-500/25"
                         : hl
@@ -734,7 +741,7 @@ export function TracePanel() {
                     </span>
                     <span>
                       <span
-                        className={`inline-block rounded px-1.5 py-0 text-[10px] font-bold ${
+                        className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${
                           row.channel === 0
                             ? "bg-sky-500/20 text-sky-800 dark:text-sky-300"
                             : "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
@@ -755,7 +762,7 @@ export function TracePanel() {
                     <span className="font-semibold text-slate-950 dark:text-white">
                       {formatId(row.id, row.isExtended)}
                     </span>
-                    <span className="flex items-center gap-1 text-[10px]">
+                    <span className="flex items-center gap-1 text-[0.6875rem]">
                       <span
                         className={`rounded px-1 font-medium ${
                           row.isFd
@@ -806,9 +813,9 @@ export function TracePanel() {
                         );
                       })}
                     </span>
-                    <span className="truncate text-[11px]">
+                    <span className="truncate text-[0.75rem]">
                       {dec ? (
-                        <span className="rounded bg-teal-500/20 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-teal-800 dark:text-teal-300">
+                        <span className="rounded bg-teal-500/20 px-1.5 py-0.5 font-sans text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
                           {dec.messageName} ({dec.signals.length})
                         </span>
                       ) : (
@@ -822,7 +829,7 @@ export function TracePanel() {
                   {/* Inline ZCANPRO-style collapsible signal tree for Merge Mode */}
                   {isExpanded && dec && (
                     <div className="border-b border-slate-300 bg-slate-100/90 py-1 pr-3 pl-9 dark:border-slate-700 dark:bg-[#10151f]">
-                      <div className="grid grid-cols-[180px_140px_110px_1fr_64px] items-center gap-2 border-b border-slate-300/70 pb-0.5 text-[10px] font-semibold text-slate-600 dark:border-slate-700/70 dark:text-slate-400">
+                      <div className="grid grid-cols-[11.5rem_9rem_7.5rem_1fr_4.5rem] items-center gap-2 border-b border-slate-300/70 pb-0.5 text-[0.6875rem] font-semibold text-slate-600 dark:border-slate-700/70 dark:text-slate-400">
                         <span>信号名 ({dec.dbName})</span>
                         <span>物理值</span>
                         <span>原始值</span>
@@ -832,7 +839,7 @@ export function TracePanel() {
                       {dec.signals.map((sig) => (
                         <div
                           key={sig.name}
-                          className="grid grid-cols-[180px_140px_110px_1fr_64px] items-center gap-2 border-b border-slate-200/60 py-0.5 text-[11px] last:border-b-0 dark:border-slate-800"
+                          className="grid grid-cols-[11.5rem_9rem_7.5rem_1fr_4.5rem] items-center gap-2 border-b border-slate-200/60 py-0.5 text-[0.75rem] last:border-b-0 dark:border-slate-800"
                         >
                           <span className="truncate font-semibold text-teal-800 dark:text-teal-300">
                             {sig.name}
@@ -852,7 +859,7 @@ export function TracePanel() {
                           </span>
                           <span className="truncate">
                             {sig.enumLabel ? (
-                              <span className="rounded bg-indigo-500/20 px-1.5 py-0 text-[10px] font-medium text-indigo-800 dark:text-indigo-300">
+                              <span className="rounded bg-indigo-500/20 px-1.5 py-0 text-[0.6875rem] font-medium text-indigo-800 dark:text-indigo-300">
                                 {sig.enumLabel}
                               </span>
                             ) : (
@@ -872,7 +879,7 @@ export function TracePanel() {
                                   sig.unit
                                 )
                               }
-                              className="inline-flex items-center gap-0.5 rounded bg-sky-600/20 px-1.5 py-0 text-[10px] font-medium text-sky-800 hover:bg-sky-600 hover:text-white dark:text-sky-300"
+                              className="inline-flex items-center gap-0.5 rounded bg-sky-600/20 px-1.5 py-0 text-[0.6875rem] font-medium text-sky-800 hover:bg-sky-600 hover:text-white dark:text-sky-300"
                               title="添加到实时曲线并查看"
                             >
                               <LineChart className="h-2.5 w-2.5" />
@@ -896,7 +903,7 @@ export function TracePanel() {
         if (!sel) return null;
         const dec = showDbc ? sel.decoded : null;
         return (
-          <div className="border-t border-slate-300 bg-slate-100 px-2.5 py-1.5 font-mono-code text-[11px] dark:border-slate-700 dark:bg-[#1b2230]">
+          <div className="border-t border-slate-300 bg-slate-100 px-2.5 py-1.5 font-mono-code text-[0.75rem] dark:border-slate-700 dark:bg-[#1b2230]">
             <div className="flex items-center gap-3">
               <span className="font-semibold text-sky-700 dark:text-sky-300">
                 {"seq" in sel ? `#${sel.seq} ` : ""}
@@ -906,7 +913,7 @@ export function TracePanel() {
                   : ""}
               </span>
               {dec && (
-                <span className="rounded bg-teal-500/20 px-1.5 py-0 text-[10px] font-semibold text-teal-800 dark:text-teal-300">
+                <span className="rounded bg-teal-500/20 px-1.5 py-0 text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
                   {dec.messageName} · {dec.dbName}
                 </span>
               )}
@@ -919,7 +926,7 @@ export function TracePanel() {
                 {dec.signals.map((sig) => (
                   <div
                     key={sig.name}
-                    className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] dark:border-slate-600 dark:bg-[#141923]"
+                    className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] dark:border-slate-600 dark:bg-[#141923]"
                   >
                     <span className="font-sans font-semibold text-teal-800 dark:text-teal-300">
                       {sig.name}:
@@ -939,7 +946,7 @@ export function TracePanel() {
                           sig.unit
                         )
                       }
-                      className="rounded bg-sky-500/20 px-1 py-0 text-[10px] text-sky-700 hover:bg-sky-600 hover:text-white dark:text-sky-300"
+                      className="rounded bg-sky-500/20 px-1 py-0 text-[0.6875rem] text-sky-700 hover:bg-sky-600 hover:text-white dark:text-sky-300"
                       title="加入实时曲线"
                     >
                       +曲线

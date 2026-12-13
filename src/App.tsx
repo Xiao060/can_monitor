@@ -1,25 +1,35 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   DockviewReact,
   type DockviewApi,
   type DockviewReadyEvent,
+  type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
 } from "dockview";
 import {
   Activity,
   AlertTriangle,
+  ArrowDownLeft,
   BarChart3,
   Circle,
   Cpu,
   Database,
   Disc,
+  ExternalLink,
   Filter,
   Keyboard,
   LayoutGrid,
   LineChart,
+  Minus,
+  Monitor,
   Moon,
   Network,
+  Pin,
+  PinOff,
   Play,
+  Plus,
   RotateCcw,
   Send,
   Square,
@@ -29,7 +39,13 @@ import {
   Truck,
   X,
 } from "lucide-react";
-import { WorkbenchProvider, useWorkbench } from "./context/WorkbenchContext";
+import { isTauriRuntime } from "./api/canApi";
+import {
+  MENU_BAR_PRESETS,
+  WorkbenchProvider,
+  useWorkbench,
+  type MenuBarSize,
+} from "./context/WorkbenchContext";
 import { CanOpenPanel } from "./panels/CanOpenPanel";
 import { DbcPanel } from "./panels/DbcPanel";
 import { DevicePanel } from "./panels/DevicePanel";
@@ -41,35 +57,19 @@ import { StatsPanel } from "./panels/StatsPanel";
 import { TracePanel } from "./panels/TracePanel";
 import { TxPanel } from "./panels/TxPanel";
 import { UdsPanel } from "./panels/UdsPanel";
+import {
+  PANEL_META,
+  getDetachedPanelIdFromUrl,
+  isValidPanelId,
+  listDetachedPanelIds,
+  notifyDetachedClosed,
+  openPanelWindow,
+  panelWindowLabel,
+  redockCurrentPanel,
+  type PanelId,
+} from "./utils/panelWindows";
 
 const LAYOUT_STORAGE_KEY = "zqwl-dockview-layout-v4";
-
-type PanelId =
-  | "device"
-  | "trace"
-  | "tx"
-  | "stats"
-  | "hwFilter"
-  | "dbc"
-  | "plot"
-  | "replay"
-  | "uds"
-  | "canopen"
-  | "j1939";
-
-const PANEL_TITLES: Record<PanelId, string> = {
-  device: "设备与通道管理",
-  trace: "CAN / CAN-FD 实时监控",
-  plot: "实时曲线",
-  dbc: "DBC 数据库",
-  replay: "录制与回放",
-  uds: "UDS 诊断",
-  canopen: "CANopen",
-  j1939: "SAE J1939",
-  stats: "统计与总线负载",
-  hwFilter: "硬件滤波器 (14组)",
-  tx: "报文发送中心",
-};
 
 const panelComponents: Record<string, React.FC<IDockviewPanelProps>> = {
   device: () => <DevicePanel />,
@@ -85,79 +85,133 @@ const panelComponents: Record<string, React.FC<IDockviewPanelProps>> = {
   hwFilter: () => <HwFilterPanel />,
 };
 
-function applyDefaultLayout(api: DockviewApi) {
+const panelBodyRenderers: Record<PanelId, React.FC> = {
+  device: DevicePanel,
+  trace: TracePanel,
+  plot: PlotPanel,
+  dbc: DbcPanel,
+  replay: ReplayPanel,
+  uds: UdsPanel,
+  canopen: CanOpenPanel,
+  j1939: J1939Panel,
+  tx: TxPanel,
+  stats: StatsPanel,
+  hwFilter: HwFilterPanel,
+};
+
+/** Custom dockview tab header with 1-click "Pop out to independent window" action */
+function DockPanelTab({ api }: IDockviewPanelHeaderProps) {
+  const [title, setTitle] = useState(api.title ?? api.id);
+
+  useEffect(() => {
+    const d = api.onDidTitleChange((e) => setTitle(e.title));
+    return () => d.dispose();
+  }, [api]);
+
+  return (
+    <div className="flex h-full items-center gap-1.5 px-2 select-none">
+      <span className="truncate">{title}</span>
+      <button
+        type="button"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          window.dispatchEvent(new CustomEvent("zqwl:popout-panel", { detail: api.id }));
+        }}
+        className="rounded p-0.5 text-slate-400 opacity-75 transition hover:bg-sky-500/25 hover:text-sky-400 hover:opacity-100"
+        title="弹出为独立窗口（支持拖拽到多屏）"
+      >
+        <ExternalLink className="h-3 w-3" />
+      </button>
+      <button
+        type="button"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          api.close();
+        }}
+        className="rounded p-0.5 text-slate-400 opacity-75 transition hover:bg-rose-500/25 hover:text-rose-400 hover:opacity-100"
+        title="关闭此视图"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
+function applyDefaultLayout(api: DockviewApi, scale = 1.0) {
   api.clear();
   api.addPanel({
     id: "device",
     component: "device",
-    title: PANEL_TITLES.device,
+    title: PANEL_META.device.title,
   });
   api.addPanel({
     id: "trace",
     component: "trace",
-    title: PANEL_TITLES.trace,
+    title: PANEL_META.trace.title,
     position: { referencePanel: "device", direction: "right" },
   });
   api.addPanel({
     id: "plot",
     component: "plot",
-    title: PANEL_TITLES.plot,
+    title: PANEL_META.plot.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "dbc",
     component: "dbc",
-    title: PANEL_TITLES.dbc,
+    title: PANEL_META.dbc.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "replay",
     component: "replay",
-    title: PANEL_TITLES.replay,
+    title: PANEL_META.replay.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "uds",
     component: "uds",
-    title: PANEL_TITLES.uds,
+    title: PANEL_META.uds.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "canopen",
     component: "canopen",
-    title: PANEL_TITLES.canopen,
+    title: PANEL_META.canopen.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "j1939",
     component: "j1939",
-    title: PANEL_TITLES.j1939,
+    title: PANEL_META.j1939.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "stats",
     component: "stats",
-    title: PANEL_TITLES.stats,
+    title: PANEL_META.stats.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "hwFilter",
     component: "hwFilter",
-    title: PANEL_TITLES.hwFilter,
+    title: PANEL_META.hwFilter.title,
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
     id: "tx",
     component: "tx",
-    title: PANEL_TITLES.tx,
+    title: PANEL_META.tx.title,
     position: { referencePanel: "trace", direction: "below" },
   });
   const tracePanel = api.getPanel("trace");
   if (tracePanel) tracePanel.api.setActive();
   const devPanel = api.getPanel("device");
-  if (devPanel) devPanel.group.api.setSize({ width: 320 });
+  if (devPanel) devPanel.group.api.setSize({ width: Math.round(330 * scale) });
   const txPanel = api.getPanel("tx");
-  if (txPanel) txPanel.group.api.setSize({ height: 245 });
+  if (txPanel) txPanel.group.api.setSize({ height: Math.round(255 * scale) });
 }
 
 function WorkbenchShell() {
@@ -165,6 +219,11 @@ function WorkbenchShell() {
     status,
     theme,
     toggleTheme,
+    fontScale,
+    setFontScale,
+    menuBarSize,
+    setMenuBarSize,
+    resetDisplayPrefs,
     busy,
     errorMsg,
     setErrorMsg,
@@ -178,29 +237,126 @@ function WorkbenchShell() {
   } = useWorkbench();
 
   const [showHelp, setShowHelp] = useState(false);
+  const [showDisplay, setShowDisplay] = useState(false);
+  const [detachedPanels, setDetachedPanels] = useState<Set<PanelId>>(() => new Set());
   const dockApiRef = useRef<DockviewApi | null>(null);
 
-  const ensurePanel = useCallback((id: PanelId, title?: string) => {
+  const ensureDockedPanel = useCallback((id: PanelId, title?: string) => {
     const api = dockApiRef.current;
     if (!api) return;
     const existing = api.getPanel(id);
     if (existing) {
       existing.api.setActive();
     } else {
-      api.addPanel({ id, component: id, title: title ?? PANEL_TITLES[id] });
+      api.addPanel({ id, component: id, title: title ?? PANEL_META[id].title });
     }
   }, []);
 
-  useEffect(() => {
-    const onFocus = (ev: Event) => {
-      const id = (ev as CustomEvent<string>).detail as PanelId;
-      if (id && id in PANEL_TITLES) {
-        ensurePanel(id);
+  const popoutPanel = useCallback(
+    async (id: PanelId) => {
+      try {
+        await openPanelWindow(id);
+        setDetachedPanels((prev) => {
+          const next = new Set(prev);
+          next.add(id);
+          return next;
+        });
+        const existing = dockApiRef.current?.getPanel(id);
+        if (existing) {
+          existing.api.close();
+        }
+      } catch (e) {
+        setErrorMsg(String(e));
       }
+    },
+    [setErrorMsg]
+  );
+
+  const ensurePanel = useCallback(
+    (id: PanelId, title?: string) => {
+      if (detachedPanels.has(id)) {
+        openPanelWindow(id).catch((e) => setErrorMsg(String(e)));
+        return;
+      }
+      ensureDockedPanel(id, title);
+    },
+    [detachedPanels, ensureDockedPanel, setErrorMsg]
+  );
+
+  const redockAllPanels = useCallback(async () => {
+    const ids = Array.from(detachedPanels);
+    for (const id of ids) {
+      if (isTauriRuntime()) {
+        const w = await WebviewWindow.getByLabel(panelWindowLabel(id)).catch(() => null);
+        if (w) await w.close().catch(() => {});
+      }
+      ensureDockedPanel(id);
+    }
+    setDetachedPanels(new Set());
+  }, [detachedPanels, ensureDockedPanel]);
+
+  // Sync popped-out panels state + listen to popout / redock / cross-window focus events
+  useEffect(() => {
+    listDetachedPanelIds().then((ids) => setDetachedPanels(new Set(ids)));
+
+    const onLocalFocus = (ev: Event) => {
+      const id = (ev as CustomEvent<string>).detail;
+      if (isValidPanelId(id)) ensurePanel(id);
     };
-    window.addEventListener("zqwl:focus-panel", onFocus);
-    return () => window.removeEventListener("zqwl:focus-panel", onFocus);
-  }, [ensurePanel]);
+    const onLocalPopout = (ev: Event) => {
+      const id = (ev as CustomEvent<string>).detail;
+      if (isValidPanelId(id)) popoutPanel(id);
+    };
+    window.addEventListener("zqwl:focus-panel", onLocalFocus);
+    window.addEventListener("zqwl:popout-panel", onLocalPopout);
+
+    let unDetached: (() => void) | null = null;
+    let unRedock: (() => void) | null = null;
+    let unFocus: (() => void) | null = null;
+
+    if (isTauriRuntime()) {
+      listen<{ panelId: string; detached: boolean }>("zqwl:detached-changed", (ev) => {
+        const { panelId, detached } = ev.payload;
+        if (!isValidPanelId(panelId)) return;
+        setDetachedPanels((prev) => {
+          const next = new Set(prev);
+          if (detached) next.add(panelId);
+          else next.delete(panelId);
+          return next;
+        });
+      }).then((fn) => {
+        unDetached = fn;
+      });
+
+      listen<{ panelId: string }>("zqwl:redock-panel", (ev) => {
+        const id = ev.payload?.panelId;
+        if (!isValidPanelId(id)) return;
+        setDetachedPanels((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        ensureDockedPanel(id);
+      }).then((fn) => {
+        unRedock = fn;
+      });
+
+      listen<{ panelId: string }>("zqwl:focus-panel", (ev) => {
+        const id = ev.payload?.panelId;
+        if (isValidPanelId(id)) ensureDockedPanel(id);
+      }).then((fn) => {
+        unFocus = fn;
+      });
+    }
+
+    return () => {
+      window.removeEventListener("zqwl:focus-panel", onLocalFocus);
+      window.removeEventListener("zqwl:popout-panel", onLocalPopout);
+      unDetached?.();
+      unRedock?.();
+      unFocus?.();
+    };
+  }, [ensureDockedPanel, ensurePanel, popoutPanel]);
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
     dockApiRef.current = event.api;
@@ -227,13 +383,20 @@ function WorkbenchShell() {
     const api = dockApiRef.current;
     if (!api) return;
     localStorage.removeItem(LAYOUT_STORAGE_KEY);
-    applyDefaultLayout(api);
+    applyDefaultLayout(api, fontScale);
   };
+
+  const stepFontScale = useCallback(
+    (delta: number) => {
+      setFontScale((prev) => Math.round(Math.min(1.8, Math.max(0.8, prev + delta)) * 100) / 100);
+    },
+    [setFontScale]
+  );
 
   const connected = status?.connected ?? false;
   const running = status?.running ?? false;
 
-  // ZCANPRO-aligned global keyboard shortcuts
+  // ZCANPRO-aligned global keyboard shortcuts + HiDPI zoom shortcuts
   useEffect(() => {
     const isEditable = (el: EventTarget | null) => {
       if (!(el instanceof HTMLElement)) return false;
@@ -241,8 +404,9 @@ function WorkbenchShell() {
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && showHelp) {
-        setShowHelp(false);
+      if (ev.key === "Escape") {
+        if (showHelp) setShowHelp(false);
+        if (showDisplay) setShowDisplay(false);
         return;
       }
       if (ev.key === "F5") {
@@ -252,6 +416,21 @@ function WorkbenchShell() {
         return;
       }
       if (ev.ctrlKey && !ev.altKey) {
+        if (ev.key === "=" || ev.key === "+") {
+          ev.preventDefault();
+          stepFontScale(0.1);
+          return;
+        }
+        if (ev.key === "-" || ev.key === "_") {
+          ev.preventDefault();
+          stepFontScale(-0.1);
+          return;
+        }
+        if (ev.key === "0") {
+          ev.preventDefault();
+          resetDisplayPrefs();
+          return;
+        }
         const k = ev.key.toLowerCase();
         if (k === "l") {
           ev.preventDefault();
@@ -292,25 +471,28 @@ function WorkbenchShell() {
     connected,
     ensurePanel,
     recorder?.active,
+    resetDisplayPrefs,
     running,
     setPaused,
+    showDisplay,
     showHelp,
     startChannels,
     startRecording,
+    stepFontScale,
     stopChannels,
     stopRecording,
   ]);
 
   return (
     <div className="flex h-screen w-screen flex-col bg-slate-100 text-slate-900 dark:bg-[#141923] dark:text-slate-100">
-      {/* ZCANPRO-style Top Toolbar */}
-      <header className="flex h-10 shrink-0 items-center gap-2 border-b border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-[#1b2230]">
+      {/* ZCANPRO-style Top Toolbar (HiDPI adaptive height/font/padding) */}
+      <header className="zqwl-topbar flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-slate-300 bg-white px-3 py-1 dark:border-slate-700 dark:bg-[#1b2230]">
         <div className="flex items-center gap-2 pr-2 font-bold tracking-tight text-slate-900 dark:text-white">
-          <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-sky-600 text-[10px] text-white">
+          <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-sky-600 text-[0.6875rem] text-white">
             FD
           </span>
           <span>ZQWL CAN-FD Pro</span>
-          <span className="rounded bg-indigo-600/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 dark:bg-indigo-500/25 dark:text-indigo-200">
+          <span className="rounded bg-indigo-600/20 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-indigo-800 dark:bg-indigo-500/25 dark:text-indigo-200">
             v1.0
           </span>
         </div>
@@ -379,108 +561,105 @@ function WorkbenchShell() {
 
         <div className="h-4 w-px bg-slate-300 dark:bg-slate-700" />
 
-        {/* View Shortcuts */}
-        <div className="flex items-center gap-0.5">
-          <span className="mr-0.5 flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+        {/* View Shortcuts (Left-click: focus; Right-click or Shift+click: pop out to independent window) */}
+        <div className="flex flex-wrap items-center gap-0.5">
+          <span className="mr-0.5 flex items-center gap-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
             <LayoutGrid className="h-3 w-3" />
             视图:
           </span>
-          <button
-            type="button"
-            onClick={() => ensurePanel("device")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Cpu className="h-3 w-3 text-sky-500 dark:text-sky-400" />
-            设备
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("trace")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Activity className="h-3 w-3 text-emerald-500 dark:text-emerald-400" />
-            监控
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("plot")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <LineChart className="h-3 w-3 text-pink-500 dark:text-pink-400" />
-            曲线
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("dbc")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Database className="h-3 w-3 text-teal-600 dark:text-teal-400" />
-            DBC
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("replay")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Disc className="h-3 w-3 text-rose-500 dark:text-rose-400" />
-            录放
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("tx")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Send className="h-3 w-3 text-amber-500 dark:text-amber-400" />
-            发送
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("stats")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <BarChart3 className="h-3 w-3 text-violet-500 dark:text-violet-400" />
-            统计
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("hwFilter")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Filter className="h-3 w-3 text-cyan-600 dark:text-cyan-400" />
-            滤波
-          </button>
-          <div className="mx-0.5 h-3.5 w-px bg-slate-300 dark:bg-slate-700" />
-          <button
-            type="button"
-            onClick={() => ensurePanel("uds")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Stethoscope className="h-3 w-3 text-sky-600 dark:text-sky-400" />
-            UDS
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("canopen")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Network className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-            CANopen
-          </button>
-          <button
-            type="button"
-            onClick={() => ensurePanel("j1939")}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <Truck className="h-3 w-3 text-amber-600 dark:text-amber-400" />
-            J1939
-          </button>
+          {(
+            [
+              { id: "device", label: "设备", Icon: Cpu, cls: "text-sky-500 dark:text-sky-400" },
+              { id: "trace", label: "监控", Icon: Activity, cls: "text-emerald-500 dark:text-emerald-400" },
+              { id: "plot", label: "曲线", Icon: LineChart, cls: "text-pink-500 dark:text-pink-400" },
+              { id: "dbc", label: "DBC", Icon: Database, cls: "text-teal-600 dark:text-teal-400" },
+              { id: "replay", label: "录放", Icon: Disc, cls: "text-rose-500 dark:text-rose-400" },
+              { id: "tx", label: "发送", Icon: Send, cls: "text-amber-500 dark:text-amber-400" },
+              { id: "stats", label: "统计", Icon: BarChart3, cls: "text-violet-500 dark:text-violet-400" },
+              { id: "hwFilter", label: "滤波", Icon: Filter, cls: "text-cyan-600 dark:text-cyan-400" },
+              { id: "uds", label: "UDS", Icon: Stethoscope, cls: "text-sky-600 dark:text-sky-400", sep: true },
+              { id: "canopen", label: "CANopen", Icon: Network, cls: "text-emerald-600 dark:text-emerald-400" },
+              { id: "j1939", label: "J1939", Icon: Truck, cls: "text-amber-600 dark:text-amber-400" },
+            ] as const
+          ).map((item) => {
+            const isDetached = detachedPanels.has(item.id);
+            const Icon = item.Icon;
+            return (
+              <span key={item.id} className="inline-flex items-center">
+                {"sep" in item && item.sep && (
+                  <span className="mx-0.5 h-3.5 w-px bg-slate-300 dark:bg-slate-700" />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (e.shiftKey) popoutPanel(item.id);
+                    else ensurePanel(item.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    popoutPanel(item.id);
+                  }}
+                  title={
+                    isDetached
+                      ? `${PANEL_META[item.id].title}（已在独立窗口中打开 — 点击前置聚焦）`
+                      : `${PANEL_META[item.id].title}（左键切换 · 右键或 Shift+点击弹出独立窗口）`
+                  }
+                  className={`relative inline-flex items-center gap-1 rounded px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-700 ${
+                    isDetached
+                      ? "bg-sky-500/15 font-medium text-sky-800 dark:text-sky-300"
+                      : "text-slate-800 dark:text-slate-100"
+                  }`}
+                >
+                  <Icon className={`h-3 w-3 ${item.cls}`} />
+                  {item.label}
+                  {isDetached && (
+                    <span
+                      className="inline-block h-1.5 w-1.5 rounded-full bg-sky-500"
+                      title="独立窗口运行中"
+                    />
+                  )}
+                </button>
+              </span>
+            );
+          })}
+
+          {detachedPanels.size > 0 && (
+            <button
+              type="button"
+              onClick={redockAllPanels}
+              className="ml-1 inline-flex items-center gap-1 rounded border border-sky-500/50 bg-sky-500/15 px-1.5 py-0.5 text-[0.75rem] font-medium text-sky-800 hover:bg-sky-500/25 dark:text-sky-300"
+              title="关闭所有外部独立窗口并将面板全部停靠回主窗口"
+            >
+              <ArrowDownLeft className="h-3 w-3" />
+              全部归位 ({detachedPanels.size})
+            </button>
+          )}
         </div>
 
         <div className="ml-auto flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setShowHelp((v) => !v)}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+            onClick={() => {
+              setShowDisplay((v) => !v);
+              setShowHelp(false);
+            }}
+            className={`inline-flex items-center gap-1 rounded border font-mono-code font-medium ${
+              showDisplay || fontScale !== 1.0 || menuBarSize !== "normal"
+                ? "border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                : "border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+            }`}
+            title="高分屏显示设置：调节全局字体缩放与菜单/标签栏大小 (Ctrl +/-/0)"
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            <span>{Math.round(fontScale * 100)}%</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowHelp((v) => !v);
+              setShowDisplay(false);
+            }}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
             title="查看快捷键说明"
           >
             <Keyboard className="h-3 w-3" />
@@ -488,7 +667,7 @@ function WorkbenchShell() {
           <button
             type="button"
             onClick={resetLayout}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[0.75rem] text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
             title="恢复默认三栏布局"
           >
             <RotateCcw className="h-3 w-3" />
@@ -497,7 +676,7 @@ function WorkbenchShell() {
           <button
             type="button"
             onClick={toggleTheme}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[0.75rem] text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
             title="切换明/暗主题"
           >
             {theme === "dark" ? (
@@ -537,9 +716,152 @@ function WorkbenchShell() {
         <DockviewReact
           className={theme === "dark" ? "dockview-theme-dark" : "dockview-theme-light"}
           components={panelComponents}
+          defaultTabComponent={DockPanelTab}
           onReady={onReady}
         />
       </main>
+
+      {/* HiDPI Display Settings Modal */}
+      {showDisplay && (
+        <div
+          onClick={() => setShowDisplay(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-lg border border-slate-300 bg-white p-4 text-xs shadow-xl dark:border-slate-600 dark:bg-[#1b2230]"
+          >
+            <div className="mb-3 flex items-center justify-between text-sm font-bold text-slate-900 dark:text-white">
+              <span className="flex items-center gap-1.5">
+                <Monitor className="h-4 w-4 text-sky-500" />
+                高分屏显示设置（字体与菜单栏大小）
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDisplay(false)}
+                className="rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Section 1: Global Font Scale */}
+            <div className="mb-4 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-[#141923]">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  全局字体与界面缩放
+                </span>
+                <span className="font-mono-code font-bold text-sky-600 dark:text-sky-300">
+                  {Math.round(fontScale * 100)}% ({(16 * fontScale).toFixed(1)}px)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => stepFontScale(-0.1)}
+                  className="inline-flex items-center justify-center rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-100 dark:border-slate-600 dark:bg-[#1c2331] dark:hover:bg-slate-700"
+                  title="缩小 10% (Ctrl + -)"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <input
+                  type="range"
+                  min={80}
+                  max={180}
+                  step={5}
+                  value={Math.round(fontScale * 100)}
+                  onChange={(e) => setFontScale(Number(e.target.value) / 100)}
+                  className="flex-1 accent-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => stepFontScale(0.1)}
+                  className="inline-flex items-center justify-center rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-100 dark:border-slate-600 dark:bg-[#1c2331] dark:hover:bg-slate-700"
+                  title="放大 10% (Ctrl + =)"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {[0.9, 1.0, 1.15, 1.3, 1.5, 1.75].map((sc) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => setFontScale(sc)}
+                    className={`rounded px-2 py-1 font-mono-code font-medium ${
+                      Math.abs(fontScale - sc) < 0.01
+                        ? "bg-sky-600 text-white"
+                        : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-200 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    {Math.round(sc * 100)}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Section 2: Menu Bar & Tab Bar Size */}
+            <div className="mb-4 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-[#141923]">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  菜单栏 / 标签栏 / 状态栏尺寸
+                </span>
+                <span className="text-[0.75rem] text-slate-600 dark:text-slate-300">
+                  独立调节顶栏、Dock 标签与底栏高度
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {(Object.keys(MENU_BAR_PRESETS) as MenuBarSize[]).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setMenuBarSize(sz)}
+                    className={`rounded py-1.5 font-medium ${
+                      menuBarSize === sz
+                        ? "bg-teal-600 text-white"
+                        : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-200 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    {MENU_BAR_PRESETS[sz].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Section 3: One-click Screen Profiles */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-slate-600 dark:text-slate-300">快捷方案:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setFontScale(1.15);
+                  setMenuBarSize("large");
+                }}
+                className="rounded border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-800 hover:bg-sky-500/25 dark:text-sky-300"
+              >
+                2K 屏推荐 (115% + 大号)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFontScale(1.35);
+                  setMenuBarSize("xlarge");
+                }}
+                className="rounded border border-violet-500/50 bg-violet-500/15 px-2.5 py-1 font-medium text-violet-800 hover:bg-violet-500/25 dark:text-violet-300"
+              >
+                4K 屏推荐 (135% + 超大)
+              </button>
+              <button
+                type="button"
+                onClick={resetDisplayPrefs}
+                className="ml-auto rounded border border-slate-300 px-2.5 py-1 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                恢复默认
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Shortcuts Modal */}
       {showHelp && (
@@ -571,13 +893,15 @@ function WorkbenchShell() {
                 ["Ctrl + L", "清空当前帧缓存"],
                 ["Ctrl + R", "开始 / 停止流式录制 (.asc)"],
                 ["Ctrl + 1 ~ 8", "快速切换：监控 / 曲线 / DBC / 录放 / UDS / CANopen / J1939 / 统计"],
+                ["Ctrl + = / - / 0", "高分屏全局字体放大 / 缩小 / 复位 100%"],
+                ["标签页↗ / 视图右键", "将任意子窗口弹出为独立多屏窗口"],
                 ["Enter / Shift+Enter", "高亮搜索栏内跳转下一条 / 上一条匹配帧"],
               ].map(([k, desc]) => (
                 <div
                   key={k}
                   className="flex items-center justify-between border-b border-slate-200 py-1 last:border-b-0 dark:border-slate-700"
                 >
-                  <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold dark:border-slate-600 dark:bg-[#141923]">
+                  <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[0.75rem] font-semibold dark:border-slate-600 dark:bg-[#141923]">
                     {k}
                   </kbd>
                   <span className="font-sans text-slate-700 dark:text-slate-200">{desc}</span>
@@ -589,7 +913,7 @@ function WorkbenchShell() {
       )}
 
       {/* Bottom Live Bus Status Bar */}
-      <footer className="flex h-7 shrink-0 items-center gap-3 border-t border-slate-300 bg-white px-3 font-mono-code text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
+      <footer className="zqwl-statusbar flex flex-wrap shrink-0 items-center gap-x-3 gap-y-1 border-t border-slate-300 bg-white px-3 py-0.5 font-mono-code text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
         <span className="flex items-center gap-1.5 font-medium">
           <span
             className={`inline-block h-2 w-2 rounded-full ${
@@ -667,10 +991,140 @@ function WorkbenchShell() {
   );
 }
 
+function StandalonePanelShell({ panelId }: { panelId: PanelId }) {
+  const {
+    status,
+    errorMsg,
+    setErrorMsg,
+    setFontScale,
+    resetDisplayPrefs,
+  } = useWorkbench();
+
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const PanelBody = panelBodyRenderers[panelId];
+  const meta = PANEL_META[panelId];
+  const running = status?.running ?? false;
+  const connected = status?.connected ?? false;
+
+  // Browser fallback cleanup on unload (Tauri native close is handled by Rust WindowEvent::Destroyed)
+  useEffect(() => {
+    if (isTauriRuntime()) return;
+    const onUnload = () => {
+      notifyDetachedClosed(panelId).catch(() => {});
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [panelId]);
+
+  // Support Ctrl + = / - / 0 HiDPI zoom inside standalone windows too
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (!ev.ctrlKey || ev.altKey) return;
+      if (ev.key === "=" || ev.key === "+") {
+        ev.preventDefault();
+        setFontScale((prev) => Math.round(Math.min(1.8, prev + 0.1) * 100) / 100);
+      } else if (ev.key === "-" || ev.key === "_") {
+        ev.preventDefault();
+        setFontScale((prev) => Math.round(Math.max(0.8, prev - 0.1) * 100) / 100);
+      } else if (ev.key === "0") {
+        ev.preventDefault();
+        resetDisplayPrefs();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [resetDisplayPrefs, setFontScale]);
+
+  const toggleAlwaysOnTop = async () => {
+    if (!isTauriRuntime()) return;
+    const next = !alwaysOnTop;
+    try {
+      await WebviewWindow.getCurrent().setAlwaysOnTop(next);
+      setAlwaysOnTop(next);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col bg-slate-100 text-slate-900 dark:bg-[#141923] dark:text-slate-100">
+      <header className="zqwl-topbar flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-300 bg-white px-3 py-1 dark:border-slate-700 dark:bg-[#1b2230]">
+        <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+          <span className="rounded bg-sky-600/20 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-sky-800 dark:bg-sky-500/25 dark:text-sky-200">
+            独立窗口
+          </span>
+          <span>{meta.title}</span>
+        </span>
+
+        <span className="flex items-center gap-1.5 font-mono-code text-[0.75rem] text-slate-600 dark:text-slate-300">
+          <span
+            className={`inline-block h-2 w-2 rounded-full ${
+              running ? "bg-emerald-500" : connected ? "bg-sky-500" : "bg-slate-400"
+            }`}
+          />
+          {running
+            ? `运行中 · ${status?.totalStored.toLocaleString() ?? 0} 帧`
+            : connected
+              ? "已连接"
+              : "未连接"}
+        </span>
+
+        <div className="ml-auto flex items-center gap-1.5">
+          {isTauriRuntime() && (
+            <button
+              type="button"
+              onClick={toggleAlwaysOnTop}
+              className={`inline-flex items-center gap-1 rounded border font-medium ${
+                alwaysOnTop
+                  ? "border-amber-500 bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                  : "border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+              }`}
+              title="切换此窗口始终置顶"
+            >
+              {alwaysOnTop ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+              {alwaysOnTop ? "取消置顶" : "置顶"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => redockCurrentPanel(panelId).catch((e) => setErrorMsg(String(e)))}
+            className="inline-flex items-center gap-1 rounded bg-sky-600 font-medium text-white hover:bg-sky-500"
+            title="关闭此独立窗口并停靠回主工作台"
+          >
+            <ArrowDownLeft className="h-3 w-3" />
+            停靠回主窗口
+          </button>
+        </div>
+      </header>
+
+      {errorMsg && (
+        <div className="flex shrink-0 items-center justify-between bg-rose-600/95 px-3 py-1 text-xs text-white">
+          <span className="flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            {errorMsg}
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="rounded p-0.5 hover:bg-white/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      <main className="min-h-0 flex-1">
+        <PanelBody />
+      </main>
+    </div>
+  );
+}
+
 export default function App() {
+  const detachedId = useMemo(() => getDetachedPanelIdFromUrl(), []);
   return (
     <WorkbenchProvider>
-      <WorkbenchShell />
+      {detachedId ? <StandalonePanelShell panelId={detachedId} /> : <WorkbenchShell />}
     </WorkbenchProvider>
   );
 }

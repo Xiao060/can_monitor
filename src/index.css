@@ -7,6 +7,21 @@
 @layer base {
   :root {
     --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --app-root-font-size: 16px;
+    --topbar-height: 2.65rem;
+    --topbar-font-size: 0.8125rem;
+    --topbar-btn-py: 0.25rem;
+    --topbar-btn-px: 0.5rem;
+    --topbar-icon-size: 0.9rem;
+    --tabbar-height: 36px;
+    --tabbar-font-size: 13px;
+    --statusbar-height: 1.9rem;
+    --statusbar-font-size: 0.75rem;
+    --trace-row-height: 26px;
+  }
+
+  html {
+    font-size: var(--app-root-font-size);
   }
 
   html.dark {
@@ -25,7 +40,10 @@
     margin: 0;
     padding: 0;
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    font-size: 13px;
+  }
+
+  body {
+    font-size: 0.8125rem;
   }
 
   /* Fix WebKitGTK native select/option contrast on Linux dark & light themes */
@@ -63,10 +81,10 @@
   background: rgba(148, 163, 184, 0.65);
 }
 
-/* High-contrast dockview theme tuning */
+/* High-contrast dockview theme tuning (height & font driven by HiDPI display vars) */
 .dockview-theme-dark {
-  --dv-tabs-and-actions-container-height: 32px;
-  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tabs-and-actions-container-height: var(--tabbar-height, 36px);
+  --dv-tabs-and-actions-container-font-size: var(--tabbar-font-size, 13px);
   --dv-tab-margin: 0px;
   --dv-group-view-background-color: #141923;
   --dv-tabs-and-actions-container-background-color: #1b2230;
@@ -83,8 +101,8 @@
 }
 
 .dockview-theme-light {
-  --dv-tabs-and-actions-container-height: 32px;
-  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tabs-and-actions-container-height: var(--tabbar-height, 36px);
+  --dv-tabs-and-actions-container-font-size: var(--tabbar-font-size, 13px);
   --dv-tab-margin: 0px;
   --dv-group-view-background-color: #ffffff;
   --dv-tabs-and-actions-container-background-color: #e2e8f0;
@@ -106,4 +124,24 @@
 }
 .u-legend {
   display: none !important;
+}
+
+/* Adaptive top menu bar & status bar sizing */
+.zqwl-topbar {
+  min-height: var(--topbar-height);
+  font-size: var(--topbar-font-size);
+}
+.zqwl-topbar button {
+  padding-top: var(--topbar-btn-py);
+  padding-bottom: var(--topbar-btn-py);
+  padding-left: var(--topbar-btn-px);
+  padding-right: var(--topbar-btn-px);
+}
+.zqwl-topbar svg {
+  width: var(--topbar-icon-size);
+  height: var(--topbar-icon-size);
+}
+.zqwl-statusbar {
+  min-height: var(--statusbar-height);
+  font-size: var(--statusbar-font-size);
 }

@@ -154,7 +154,7 @@ export function DevicePanel() {
             type="button"
             onClick={() => refreshDevices()}
             disabled={busy}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-800 hover:bg-slate-200 disabled:opacity-50 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 disabled:opacity-50 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
             title="重新扫描 USB 设备"
           >
             <RefreshCw className="h-3 w-3" />
@@ -200,7 +200,7 @@ export function DevicePanel() {
           )}
         </div>
 
-        <label className="mt-2 flex cursor-pointer items-center justify-between text-[11px] text-slate-700 dark:text-slate-300">
+        <label className="mt-2 flex cursor-pointer items-center justify-between text-[0.75rem] text-slate-700 dark:text-slate-300">
           <span className="flex items-center gap-1.5">
             <input
               type="checkbox"
@@ -218,7 +218,7 @@ export function DevicePanel() {
         </label>
 
         {connected && status?.deviceInfo && (
-          <div className="mt-2.5 grid grid-cols-2 gap-x-2 gap-y-1 rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono-code text-[11px] dark:border-slate-700 dark:bg-[#141923]">
+          <div className="mt-2.5 grid grid-cols-2 gap-x-2 gap-y-1 rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono-code text-[0.75rem] dark:border-slate-700 dark:bg-[#141923]">
             <span className="text-slate-600 dark:text-slate-300">型号</span>
             <span className="truncate text-right font-semibold text-sky-700 dark:text-sky-300">
               {status.deviceInfo.model}
@@ -279,13 +279,13 @@ export function DevicePanel() {
                   type="button"
                   disabled={!connected || running || detectingCh !== null}
                   onClick={() => handleDetectBaud(ch)}
-                  className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-800 hover:bg-slate-200 disabled:opacity-45 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+                  className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-slate-800 hover:bg-slate-200 disabled:opacity-45 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
                   title="逐档扫描常见波特率识别总线真实速率"
                 >
                   <Radar className="h-2.5 w-2.5 text-sky-500" />
                   {detectingCh === ch ? "探测中..." : "波特率探测"}
                 </button>
-                <label className="flex cursor-pointer items-center gap-1 text-[11px] text-slate-700 dark:text-slate-300">
+                <label className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
                   <input
                     type="checkbox"
                     checked={cfg.use_custom_baud}
@@ -301,7 +301,7 @@ export function DevicePanel() {
             {!cfg.use_custom_baud ? (
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <div className="mb-1 text-[11px] text-slate-600 dark:text-slate-300">
+                  <div className="mb-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
                     仲裁域波特率
                   </div>
                   <select
@@ -320,7 +320,7 @@ export function DevicePanel() {
                   </select>
                 </div>
                 <div>
-                  <div className="mb-1 text-[11px] text-slate-600 dark:text-slate-300">
+                  <div className="mb-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
                     数据域波特率 (FD)
                   </div>
                   <select
@@ -356,7 +356,7 @@ export function DevicePanel() {
                       key={phase}
                       className="rounded border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-700 dark:bg-[#141923]"
                     >
-                      <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <div className="mb-1 flex items-center justify-between text-[0.75rem]">
                         <span className="font-medium text-slate-700 dark:text-slate-200">
                           {phase === "arb" ? "仲裁域" : "数据域"}
                         </span>
@@ -371,7 +371,7 @@ export function DevicePanel() {
                                 [key]: { ...prev[key], baud: e.target.value },
                               }))
                             }
-                            className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[10px] text-slate-900 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
+                            className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[0.6875rem] text-slate-900 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
                             title="目标波特率 Hz"
                           />
                           <input
@@ -384,14 +384,14 @@ export function DevicePanel() {
                                 [key]: { ...prev[key], sp: e.target.value },
                               }))
                             }
-                            className="w-9 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[10px] text-slate-900 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
+                            className="w-9 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono-code text-[0.6875rem] text-slate-900 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
                             title="目标采样点 %"
                           />
                           <button
                             type="button"
                             disabled={running}
                             onClick={() => handleSolveTiming(ch, phase)}
-                            className="inline-flex items-center gap-0.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-900 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600"
+                            className="inline-flex items-center gap-0.5 rounded bg-slate-200 px-1.5 py-0.5 text-[0.6875rem] font-medium text-slate-900 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600"
                             title="按 60MHz 时钟自动求解寄存器"
                           >
                             <Calculator className="h-2.5 w-2.5" />
@@ -399,7 +399,7 @@ export function DevicePanel() {
                           </button>
                         </div>
                       </div>
-                      <div className="grid grid-cols-4 gap-1 font-mono-code text-[11px]">
+                      <div className="grid grid-cols-4 gap-1 font-mono-code text-[0.75rem]">
                         {(
                           [
                             ["sjw", "SJW", 0, 3],
@@ -409,7 +409,7 @@ export function DevicePanel() {
                           ] as const
                         ).map(([field, lbl, min, max]) => (
                           <label key={field} className="flex flex-col">
-                            <span className="text-[10px] text-slate-600 dark:text-slate-300">
+                            <span className="text-[0.6875rem] text-slate-600 dark:text-slate-300">
                               {lbl}
                             </span>
                             <input
@@ -436,14 +436,14 @@ export function DevicePanel() {
       })}
 
       {detectMsg && (
-        <div className="rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-800 dark:text-sky-200">
+        <div className="rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[0.75rem] text-sky-800 dark:text-sky-200">
           {detectMsg}
         </div>
       )}
 
       {/* Start / Stop Actions */}
       <section className="rounded-md border border-slate-300 bg-white p-2.5 dark:border-slate-700 dark:bg-[#1c2331]">
-        <label className="mb-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+        <label className="mb-2 flex cursor-pointer items-center gap-1.5 text-[0.75rem] text-slate-700 dark:text-slate-300">
           <input
             type="checkbox"
             checked={saveToFlash}
@@ -484,11 +484,11 @@ export function DevicePanel() {
             <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
             CAN0 ↔ CAN1 软件透传中继
           </span>
-          <span className="font-mono-code text-[10px] text-slate-600 dark:text-slate-300">
+          <span className="font-mono-code text-[0.6875rem] text-slate-600 dark:text-slate-300">
             已转发: {relay.relayedCount.toLocaleString()}
           </span>
         </div>
-        <div className="flex items-center gap-3 text-[11px]">
+        <div className="flex items-center gap-3 text-[0.75rem]">
           <label className="flex cursor-pointer items-center gap-1 text-slate-800 dark:text-slate-200">
             <input
               type="checkbox"
@@ -509,7 +509,7 @@ export function DevicePanel() {
           </label>
         </div>
         {(relay.can0ToCan1 || relay.can1ToCan0) && (
-          <div className="mt-1 text-[10px] text-amber-700 dark:text-amber-300">
+          <div className="mt-1 text-[0.6875rem] text-amber-700 dark:text-amber-300">
             注意：若 CAN0 与 CAN1 物理短接，请勿开启透传中继以免形成总线广播风暴。
           </div>
         )}
@@ -523,7 +523,7 @@ export function DevicePanel() {
               <Zap className="h-3.5 w-3.5" />
               虚拟流量压测发生器
             </span>
-            <span className="font-mono-code text-[11px] font-semibold text-violet-700 dark:text-violet-200">
+            <span className="font-mono-code text-[0.75rem] font-semibold text-violet-700 dark:text-violet-200">
               {status.mockTrafficFps} fps
             </span>
           </div>
@@ -533,7 +533,7 @@ export function DevicePanel() {
                 key={fps}
                 type="button"
                 onClick={() => setMockTraffic(fps)}
-                className={`rounded px-1.5 py-1 font-mono-code text-[11px] font-medium transition ${
+                className={`rounded px-1.5 py-1 font-mono-code text-[0.75rem] font-medium transition ${
                   status.mockTrafficFps === fps
                     ? "bg-violet-600 text-white"
                     : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100 dark:hover:bg-slate-700"

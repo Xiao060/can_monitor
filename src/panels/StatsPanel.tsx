@@ -76,14 +76,14 @@ export function StatsPanel() {
                 >
                   CAN{ch} 通道统计
                 </span>
-                <span className="font-mono-code text-[11px] text-slate-700 dark:text-slate-200">
+                <span className="font-mono-code text-[0.75rem] text-slate-700 dark:text-slate-200">
                   {c?.enabled ? `${c.arbKbps}k / ${c.dataKbps}k · ${c.busState}` : "未启动"}
                 </span>
               </div>
 
               {/* Bus Load Progress */}
               <div className="mb-2.5">
-                <div className="mb-1 flex justify-between font-mono-code text-[11px]">
+                <div className="mb-1 flex justify-between font-mono-code text-[0.75rem]">
                   <span className="text-slate-600 dark:text-slate-300">总线负载率</span>
                   <span className="font-semibold">
                     {load.toFixed(1)}% ({(c?.txFps ?? 0) + (c?.rxFps ?? 0)} fps)
@@ -98,7 +98,7 @@ export function StatsPanel() {
               </div>
 
               {/* Breakdown Grid */}
-              <div className="grid grid-cols-3 gap-1.5 font-mono-code text-[11px]">
+              <div className="grid grid-cols-3 gap-1.5 font-mono-code text-[0.75rem]">
                 {[
                   ["总帧数", (b?.totalFrames ?? 0).toLocaleString()],
                   ["TX / RX", `${b?.txFrames ?? 0} / ${b?.rxFrames ?? 0}`],
@@ -114,7 +114,7 @@ export function StatsPanel() {
                     key={label}
                     className="rounded border border-slate-200 bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-[#141923]"
                   >
-                    <div className="text-[10px] text-slate-600 dark:text-slate-300">{label}</div>
+                    <div className="text-[0.6875rem] text-slate-600 dark:text-slate-300">{label}</div>
                     <div className="font-semibold text-slate-950 dark:text-white">{value}</div>
                   </div>
                 ))}
@@ -131,7 +131,7 @@ export function StatsPanel() {
             <Activity className="h-3.5 w-3.5 text-sky-500" />
             近 60 秒总线负载率趋势 (%)
           </span>
-          <div className="flex items-center gap-3 font-mono-code text-[11px]">
+          <div className="flex items-center gap-3 font-mono-code text-[0.75rem]">
             <span className="flex items-center gap-1 text-sky-600 dark:text-sky-300">
               <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
               CAN0
@@ -183,7 +183,7 @@ export function StatsPanel() {
             <BarChart3 className="h-3.5 w-3.5 text-amber-500" />
             活跃帧 ID 频次排行 (Top 24)
           </span>
-          <span className="font-mono-code text-[11px] text-slate-600 dark:text-slate-300">
+          <span className="font-mono-code text-[0.75rem] text-slate-600 dark:text-slate-300">
             心跳累计: {stats?.heartbeatCount ?? 0} · 失步: {stats?.droppedBytes ?? 0} B
           </span>
         </div>
@@ -193,7 +193,7 @@ export function StatsPanel() {
             暂无活跃报文统计数据
           </div>
         ) : (
-          <table className="w-full border-collapse font-mono-code text-[11px]">
+          <table className="w-full border-collapse font-mono-code text-[0.75rem]">
             <thead>
               <tr className="border-b border-slate-300 text-left text-slate-700 dark:border-slate-700 dark:text-slate-200">
                 <th className="p-1.5">#</th>
@@ -214,7 +214,7 @@ export function StatsPanel() {
                   <td className="p-1.5 text-slate-500 dark:text-slate-400">{idx + 1}</td>
                   <td className="p-1.5">
                     <span
-                      className={`rounded px-1.5 py-0 text-[10px] font-bold ${
+                      className={`rounded px-1.5 py-0 text-[0.6875rem] font-bold ${
                         item.channel === 0
                           ? "bg-sky-500/20 text-sky-800 dark:text-sky-300"
                           : "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"

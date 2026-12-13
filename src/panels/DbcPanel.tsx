@@ -236,7 +236,7 @@ export function DbcPanel() {
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[0.75rem] font-medium text-white hover:bg-sky-500"
         >
           <Upload className="h-3 w-3" />
           导入 .dbc 文件
@@ -245,13 +245,13 @@ export function DbcPanel() {
         <button
           type="button"
           onClick={() => loadDemoDbc(importChannel)}
-          className="inline-flex items-center gap-1 rounded border border-teal-500/60 bg-teal-500/15 px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
+          className="inline-flex items-center gap-1 rounded border border-teal-500/60 bg-teal-500/15 px-2.5 py-1 text-[0.75rem] font-medium text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
         >
           <Sparkles className="h-3 w-3" />
           加载内置示例 DBC
         </button>
 
-        <span className="ml-auto text-[11px] text-slate-600 dark:text-slate-300">
+        <span className="ml-auto text-[0.75rem] text-slate-600 dark:text-slate-300">
           支持 Intel/Motorola、有符号/浮点、多路复用 (M/mN)、VAL_ 枚举与 CAN-FD 64B
         </span>
       </div>
@@ -286,12 +286,12 @@ export function DbcPanel() {
           </div>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[290px_1fr] divide-x divide-slate-300 dark:divide-slate-700">
+        <div className="grid min-h-0 flex-1 grid-cols-[18.5rem_1fr] divide-x divide-slate-300 dark:divide-slate-700">
           {/* Left: Loaded DBs + Message List */}
           <div className="flex min-h-0 flex-col bg-slate-50 dark:bg-[#171d29]">
             {/* Loaded DB list */}
             <div className="border-b border-slate-300 p-2 dark:border-slate-700">
-              <div className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <div className="mb-1 text-[0.75rem] font-semibold text-slate-600 dark:text-slate-300">
                 已加载数据库 ({dbcs.length})
               </div>
               <div className="flex max-h-28 flex-col gap-1 overflow-auto">
@@ -309,7 +309,7 @@ export function DbcPanel() {
                       <div className="truncate font-semibold text-slate-900 dark:text-white">
                         {db.name}
                       </div>
-                      <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                      <div className="text-[0.6875rem] text-slate-600 dark:text-slate-300">
                         {db.messages.length} 报文
                       </div>
                     </div>
@@ -322,7 +322,7 @@ export function DbcPanel() {
                           e.target.value === "all" ? null : Number(e.target.value)
                         )
                       }
-                      className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] dark:border-slate-600 dark:bg-[#141923]"
+                      className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[0.6875rem] dark:border-slate-600 dark:bg-[#141923]"
                     >
                       <option value="all">ALL</option>
                       <option value="0">CAN0</option>
@@ -383,7 +383,7 @@ export function DbcPanel() {
                       <span className="truncate font-semibold text-slate-900 dark:text-white">
                         {msg.name}
                       </span>
-                      <span className="ml-auto flex items-center gap-1 text-[10px]">
+                      <span className="ml-auto flex items-center gap-1 text-[0.6875rem]">
                         {msg.isFd && (
                           <span className="rounded bg-violet-500/25 px-1 text-violet-800 dark:text-violet-200">
                             FD
@@ -399,7 +399,7 @@ export function DbcPanel() {
                         </span>
                       </span>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-600 dark:text-slate-400">
+                    <div className="mt-0.5 flex items-center justify-between text-[0.6875rem] text-slate-600 dark:text-slate-400">
                       <span>TX: {msg.transmitter}</span>
                       <span>{msg.signals.length} 个信号</span>
                     </div>
@@ -420,12 +420,12 @@ export function DbcPanel() {
                   <span className="text-sm font-bold text-slate-900 dark:text-white">
                     {currentMsg.name}
                   </span>
-                  <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono-code text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                  <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono-code text-[0.6875rem] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                     DLC {currentMsg.dlc}B · {currentMsg.isFd ? "CAN-FD" : "CAN 2.0"} ·{" "}
                     {currentMsg.isExtended ? "29-bit EXT" : "11-bit STD"}
                   </span>
                   {currentMsg.comment && (
-                    <span className="truncate text-[11px] text-slate-600 dark:text-slate-300">
+                    <span className="truncate text-[0.75rem] text-slate-600 dark:text-slate-300">
                       — {currentMsg.comment}
                     </span>
                   )}
@@ -450,16 +450,16 @@ export function DbcPanel() {
                               {sig.name}
                             </span>
                             {sig.isMuxSwitch && (
-                              <span className="rounded bg-amber-500/25 px-1 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                              <span className="rounded bg-amber-500/25 px-1 text-[0.6875rem] font-bold text-amber-800 dark:text-amber-300">
                                 MUX M
                               </span>
                             )}
                             {sig.muxValue !== null && (
-                              <span className="rounded bg-indigo-500/25 px-1 text-[10px] font-bold text-indigo-800 dark:text-indigo-300">
+                              <span className="rounded bg-indigo-500/25 px-1 text-[0.6875rem] font-bold text-indigo-800 dark:text-indigo-300">
                                 m{sig.muxValue}
                               </span>
                             )}
-                            <span className="font-mono-code text-[10px] text-slate-600 dark:text-slate-400">
+                            <span className="font-mono-code text-[0.6875rem] text-slate-600 dark:text-slate-400">
                               Bit {sig.startBit}|{sig.length}{" "}
                               {sig.isBigEndian ? "Motorola(@0)" : "Intel(@1)"}{" "}
                               {sig.isSigned ? "Signed" : "Unsigned"} · ×{sig.factor} + {sig.offset}
@@ -477,7 +477,7 @@ export function DbcPanel() {
                                 });
                                 focusPanel("plot");
                               }}
-                              className="ml-auto inline-flex items-center gap-1 rounded bg-sky-600/20 px-2 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-600 hover:text-white dark:text-sky-300"
+                              className="ml-auto inline-flex items-center gap-1 rounded bg-sky-600/20 px-2 py-0.5 text-[0.6875rem] font-medium text-sky-800 hover:bg-sky-600 hover:text-white dark:text-sky-300"
                             >
                               <LineChart className="h-3 w-3" />
                               订阅曲线
@@ -517,14 +517,14 @@ export function DbcPanel() {
                               className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-mono-code text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-white"
                             />
                             {sig.unit && (
-                              <span className="font-mono-code text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              <span className="font-mono-code text-[0.75rem] font-semibold text-slate-700 dark:text-slate-300">
                                 {sig.unit}
                               </span>
                             )}
 
                             {hasRange && (
                               <div className="flex min-w-[160px] flex-1 items-center gap-2">
-                                <span className="font-mono-code text-[10px] text-slate-500 dark:text-slate-400">
+                                <span className="font-mono-code text-[0.6875rem] text-slate-500 dark:text-slate-400">
                                   {sig.min}
                                 </span>
                                 <input
@@ -541,7 +541,7 @@ export function DbcPanel() {
                                   }
                                   className="flex-1 accent-teal-500"
                                 />
-                                <span className="font-mono-code text-[10px] text-slate-500 dark:text-slate-400">
+                                <span className="font-mono-code text-[0.6875rem] text-slate-500 dark:text-slate-400">
                                   {sig.max}
                                 </span>
                               </div>
@@ -555,7 +555,7 @@ export function DbcPanel() {
 
                 {/* Live Hex Preview + Send Controls */}
                 <div className="border-t border-slate-300 bg-slate-100 px-3 py-2 dark:border-slate-700 dark:bg-[#1b2230]">
-                  <div className="mb-2 flex items-center gap-2 font-mono-code text-[11px]">
+                  <div className="mb-2 flex items-center gap-2 font-mono-code text-[0.75rem]">
                     <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
                       编码预览 ({encodedPreview?.data.length ?? currentMsg.dlc}B):
                     </span>
@@ -621,7 +621,7 @@ export function DbcPanel() {
                         onChange={(e) => setTxPeriodMs(Math.max(5, Number(e.target.value)))}
                         className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono-code text-xs dark:border-slate-600 dark:bg-[#141923]"
                       />
-                      <span className="text-[11px] text-slate-600 dark:text-slate-300">ms</span>
+                      <span className="text-[0.75rem] text-slate-600 dark:text-slate-300">ms</span>
                       <button
                         type="button"
                         onClick={handleAddPeriodic}

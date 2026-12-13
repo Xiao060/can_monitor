@@ -19,7 +19,7 @@ function LampPill({ label, state, activeClass }: { label: string; state: number;
   const on = state === 1;
   return (
     <span
-      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+      className={`rounded px-1.5 py-0.5 text-[0.6875rem] font-bold ${
         on
           ? activeClass
           : "bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400"
@@ -111,7 +111,7 @@ export function J1939Panel() {
               key={id}
               type="button"
               onClick={() => setSubTab(id)}
-              className={`px-2.5 py-0.5 text-[11px] font-medium ${
+              className={`px-2.5 py-0.5 text-[0.75rem] font-medium ${
                 subTab === id
                   ? "bg-amber-600 text-white"
                   : "bg-white text-slate-800 hover:bg-slate-200 dark:bg-[#253044] dark:text-slate-100"
@@ -134,7 +134,7 @@ export function J1939Panel() {
         <button
           type="button"
           onClick={handleInjectDemo}
-          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500"
+          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[0.75rem] font-medium text-white hover:bg-sky-500"
           title="注入 EEC1 / ET1 / CCVS 及 BAM 多包 DM1（含 2 条 SPN/FMI 故障码）演示流量"
         >
           <Sparkles className="h-3 w-3" />
@@ -144,7 +144,7 @@ export function J1939Panel() {
         <button
           type="button"
           onClick={() => canApi.j1939Clear()}
-          className="ml-auto inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+          className="ml-auto inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
         >
           <Trash2 className="h-3 w-3" />
           清空
@@ -157,7 +157,7 @@ export function J1939Panel() {
           发送 PGN 59904 请求:
         </span>
         <label className="flex items-center gap-1 font-mono-code">
-          <span className="font-sans text-[11px]">目标 PGN:</span>
+          <span className="font-sans text-[0.75rem]">目标 PGN:</span>
           <input
             value={reqPgn}
             onChange={(e) => setReqPgn(e.target.value)}
@@ -166,7 +166,7 @@ export function J1939Panel() {
           />
         </label>
         <label className="flex items-center gap-1 font-mono-code">
-          <span className="font-sans text-[11px]">SA:0x</span>
+          <span className="font-sans text-[0.75rem]">SA:0x</span>
           <input
             value={reqSaHex}
             onChange={(e) => setReqSaHex(e.target.value)}
@@ -174,7 +174,7 @@ export function J1939Panel() {
           />
         </label>
         <label className="flex items-center gap-1 font-mono-code">
-          <span className="font-sans text-[11px]">DA:0x</span>
+          <span className="font-sans text-[0.75rem]">DA:0x</span>
           <input
             value={reqDaHex}
             onChange={(e) => setReqDaHex(e.target.value)}
@@ -184,12 +184,12 @@ export function J1939Panel() {
         <button
           type="button"
           onClick={handleRequestPgn}
-          className="inline-flex items-center gap-1 rounded bg-amber-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-amber-500"
+          className="inline-flex items-center gap-1 rounded bg-amber-600 px-2.5 py-0.5 text-[0.75rem] font-medium text-white hover:bg-amber-500"
         >
           <Send className="h-3 w-3" />
           请求 PGN
         </button>
-        <div className="ml-auto flex items-center gap-1 text-[10px]">
+        <div className="ml-auto flex items-center gap-1 text-[0.6875rem]">
           {[
             ["DM1", "65226"],
             ["DM2", "65227"],
@@ -215,12 +215,12 @@ export function J1939Panel() {
             <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-600 dark:text-slate-300">
               <Truck className="h-9 w-9 text-slate-400" />
               <div className="font-semibold">尚未收到 29-bit J1939 扩展帧</div>
-              <div className="text-[11px]">
+              <div className="text-[0.75rem]">
                 收到扩展帧后自动拆解 Priority / PGN / SA / DA 并自动重组 BAM/RTS-CTS 多包；也可点击上方“示例 J1939 + BAM DM1”体验
               </div>
             </div>
           ) : (
-            <table className="w-full border-collapse font-mono-code text-[11px]">
+            <table className="w-full border-collapse font-mono-code text-[0.75rem]">
               <thead>
                 <tr className="border-b border-slate-300 bg-slate-100 text-left font-sans text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
                   <th className="px-2 py-1.5">通道</th>
@@ -244,7 +244,7 @@ export function J1939Panel() {
                     <td className="px-2 py-1.5 font-bold text-amber-700 dark:text-amber-300">
                       {row.pgn} (0x{row.pgn.toString(16).toUpperCase().padStart(4, "0")})
                       {row.isMultipacket && (
-                        <span className="ml-1 rounded bg-violet-500/25 px-1 text-[9px] text-violet-800 dark:text-violet-200">
+                        <span className="ml-1 rounded bg-violet-500/25 px-1 text-[0.625rem] text-violet-800 dark:text-violet-200">
                           TP
                         </span>
                       )}
@@ -261,7 +261,7 @@ export function J1939Panel() {
                       <div className="font-semibold text-slate-900 dark:text-white">
                         {row.pgnName}
                       </div>
-                      <div className="text-[10px] text-teal-700 dark:text-teal-300">
+                      <div className="text-[0.6875rem] text-teal-700 dark:text-teal-300">
                         {row.summary}
                       </div>
                     </td>
@@ -289,13 +289,13 @@ export function J1939Panel() {
                   className="rounded border border-rose-500/40 bg-rose-500/10 p-2.5"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono-code text-[10px] font-bold text-white">
+                    <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono-code text-[0.6875rem] font-bold text-white">
                       {d.kind}
                     </span>
                     <span className="font-mono-code font-bold text-slate-950 dark:text-white">
                       SPN {d.spn} · FMI {d.fmi}
                     </span>
-                    <span className="font-mono-code text-[11px] text-slate-700 dark:text-slate-200">
+                    <span className="font-mono-code text-[0.75rem] text-slate-700 dark:text-slate-200">
                       发生次数 OC={d.oc} · SA=0x{d.sa.toString(16).toUpperCase().padStart(2, "0")} (CAN{d.channel})
                     </span>
                     <div className="ml-auto flex items-center gap-1">
@@ -319,17 +319,17 @@ export function J1939Panel() {
             <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-600 dark:text-slate-300">
               <Layers className="h-9 w-9 text-slate-400" />
               <div className="font-semibold">暂无已重组的多包长报文</div>
-              <div className="text-[11px]">支持 TP.CM (BAM / RTS-CTS) + TP.DT 自动重组（最高 1785 字节）</div>
+              <div className="text-[0.75rem]">支持 TP.CM (BAM / RTS-CTS) + TP.DT 自动重组（最高 1785 字节）</div>
             </div>
           ) : (
             <div className="space-y-2">
               {multipackets.map((m, idx) => (
                 <div
                   key={idx}
-                  className="rounded border border-violet-500/40 bg-violet-500/10 p-2.5 font-mono-code text-[11px]"
+                  className="rounded border border-violet-500/40 bg-violet-500/10 p-2.5 font-mono-code text-[0.75rem]"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[0.6875rem] font-bold text-white">
                       {m.transport}
                     </span>
                     <span className="font-bold text-slate-950 dark:text-white">

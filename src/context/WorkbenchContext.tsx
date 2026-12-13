@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { emit, listen } from "@tauri-apps/api/event";
 import { canApi, isTauriRuntime } from "../api/canApi";
+import { focusPanelAcrossWindows, type PanelId } from "../utils/panelWindows";
 import type {
   CanChannelConfig,
   DbcDatabase,
@@ -51,12 +53,81 @@ export const DEFAULT_CHANNEL_CONFIGS: [CanChannelConfig, CanChannelConfig] = [
 
 const PREFS_STORAGE_KEY = "zqwl-workspace-prefs-v1";
 
+export type MenuBarSize = "compact" | "normal" | "large" | "xlarge";
+
+export const MENU_BAR_PRESETS: Record<
+  MenuBarSize,
+  {
+    label: string;
+    topbarHeight: string;
+    topbarFont: string;
+    btnPy: string;
+    btnPx: string;
+    iconSize: string;
+    tabbarPx: number;
+    tabFontPx: number;
+    statusHeight: string;
+    statusFont: string;
+  }
+> = {
+  compact: {
+    label: "紧凑",
+    topbarHeight: "2.25rem",
+    topbarFont: "0.75rem",
+    btnPy: "0.2rem",
+    btnPx: "0.42rem",
+    iconSize: "0.82rem",
+    tabbarPx: 30,
+    tabFontPx: 12,
+    statusHeight: "1.65rem",
+    statusFont: "0.7rem",
+  },
+  normal: {
+    label: "标准",
+    topbarHeight: "2.65rem",
+    topbarFont: "0.82rem",
+    btnPy: "0.28rem",
+    btnPx: "0.52rem",
+    iconSize: "0.94rem",
+    tabbarPx: 36,
+    tabFontPx: 13,
+    statusHeight: "1.95rem",
+    statusFont: "0.76rem",
+  },
+  large: {
+    label: "高分大号",
+    topbarHeight: "3.15rem",
+    topbarFont: "0.92rem",
+    btnPy: "0.38rem",
+    btnPx: "0.65rem",
+    iconSize: "1.08rem",
+    tabbarPx: 44,
+    tabFontPx: 15,
+    statusHeight: "2.25rem",
+    statusFont: "0.84rem",
+  },
+  xlarge: {
+    label: "4K 超大",
+    topbarHeight: "3.65rem",
+    topbarFont: "1.02rem",
+    btnPy: "0.46rem",
+    btnPx: "0.78rem",
+    iconSize: "1.22rem",
+    tabbarPx: 52,
+    tabFontPx: 17,
+    statusHeight: "2.6rem",
+    statusFont: "0.92rem",
+  },
+};
+
 interface SavedPrefs {
   draftConfigs?: [CanChannelConfig, CanChannelConfig];
   enabledChannels?: [boolean, boolean];
   periodicTasks?: PeriodicTxTask[];
   triggerRules?: TriggerRule[];
   autoReconnect?: boolean;
+  fontScale?: number;
+  menuBarSize?: MenuBarSize;
 }
 
 function loadSavedPrefs(): SavedPrefs {
@@ -88,6 +159,11 @@ interface WorkbenchContextValue {
   refreshTriggerRules: () => Promise<void>;
   theme: "dark" | "light";
   toggleTheme: () => void;
+  fontScale: number;
+  setFontScale: React.Dispatch<React.SetStateAction<number>>;
+  menuBarSize: MenuBarSize;
+  setMenuBarSize: React.Dispatch<React.SetStateAction<MenuBarSize>>;
+  resetDisplayPrefs: () => void;
   autoScroll: boolean;
   setAutoScroll: React.Dispatch<React.SetStateAction<boolean>>;
   paused: boolean;
@@ -158,9 +234,19 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   // Track last connected real device for USB hotplug auto-reconnect
   const lastRealDeviceRef = useRef<{ portName: string; wasRunning: boolean } | null>(null);
   const manualDisconnectRef = useRef(false);
+  const applyingRemoteDisplayRef = useRef(false);
+  const windowInstanceIdRef = useRef(Math.random().toString(36).slice(2));
   const [theme, setTheme] = useState<"dark" | "light">(() =>
     localStorage.getItem("zqwl-theme") === "light" ? "light" : "dark"
   );
+  const [fontScale, setFontScale] = useState<number>(() => {
+    const v = initialPrefs.current?.fontScale;
+    return typeof v === "number" && v >= 0.8 && v <= 1.8 ? v : 1.0;
+  });
+  const [menuBarSize, setMenuBarSize] = useState<MenuBarSize>(() => {
+    const v = initialPrefs.current?.menuBarSize;
+    return v && v in MENU_BAR_PRESETS ? v : "normal";
+  });
   const [autoScroll, setAutoScroll] = useState(true);
   const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -178,6 +264,42 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     }
     localStorage.setItem("zqwl-theme", theme);
   }, [theme]);
+
+  // Apply font scale & menu bar sizing CSS variables onto :root and sync across windows
+  useEffect(() => {
+    const clamped = Math.min(1.8, Math.max(0.8, fontScale));
+    const root = document.documentElement;
+    const preset = MENU_BAR_PRESETS[menuBarSize];
+    root.style.setProperty("--app-root-font-size", `${(16 * clamped).toFixed(2)}px`);
+    root.style.setProperty("--topbar-height", preset.topbarHeight);
+    root.style.setProperty("--topbar-font-size", preset.topbarFont);
+    root.style.setProperty("--topbar-btn-py", preset.btnPy);
+    root.style.setProperty("--topbar-btn-px", preset.btnPx);
+    root.style.setProperty("--topbar-icon-size", preset.iconSize);
+    root.style.setProperty("--tabbar-height", `${Math.round(preset.tabbarPx * clamped)}px`);
+    root.style.setProperty("--tabbar-font-size", `${Math.round(preset.tabFontPx * clamped)}px`);
+    root.style.setProperty("--statusbar-height", preset.statusHeight);
+    root.style.setProperty("--statusbar-font-size", preset.statusFont);
+    root.style.setProperty("--trace-row-height", `${Math.round(26 * clamped)}px`);
+
+    if (applyingRemoteDisplayRef.current) {
+      applyingRemoteDisplayRef.current = false;
+      return;
+    }
+    if (isTauriRuntime()) {
+      emit("zqwl:display-sync", {
+        sender: windowInstanceIdRef.current,
+        theme,
+        fontScale: clamped,
+        menuBarSize,
+      }).catch(() => {});
+    }
+  }, [theme, fontScale, menuBarSize]);
+
+  const resetDisplayPrefs = useCallback(() => {
+    setFontScale(1.0);
+    setMenuBarSize("normal");
+  }, []);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -332,7 +454,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const focusPanel = useCallback((panelId: string) => {
-    window.dispatchEvent(new CustomEvent("zqwl:focus-panel", { detail: panelId }));
+    focusPanelAcrossWindows(panelId as PanelId).catch(() => {});
   }, []);
 
   const refreshDbcs = useCallback(async () => {
@@ -344,42 +466,61 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const loadDemoDbc = useCallback(async (channel: number | null = null) => {
-    setErrorMsg(null);
-    try {
-      setDbcs(await canApi.loadDemoDbc(channel));
-    } catch (e) {
-      setErrorMsg(String(e));
+  const broadcastDataSync = useCallback((kind: "dbc" | "plot") => {
+    if (isTauriRuntime()) {
+      emit("zqwl:data-sync", { sender: windowInstanceIdRef.current, kind }).catch(() => {});
     }
   }, []);
+
+  const loadDemoDbc = useCallback(
+    async (channel: number | null = null) => {
+      setErrorMsg(null);
+      try {
+        setDbcs(await canApi.loadDemoDbc(channel));
+        broadcastDataSync("dbc");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
 
   const loadDbcText = useCallback(
     async (name: string, channel: number | null, content: string) => {
       setErrorMsg(null);
       try {
         setDbcs(await canApi.loadDbcText(name, channel, content));
+        broadcastDataSync("dbc");
       } catch (e) {
         setErrorMsg(String(e));
       }
     },
-    []
+    [broadcastDataSync]
   );
 
-  const removeDbc = useCallback(async (dbId: string) => {
-    try {
-      setDbcs(await canApi.removeDbc(dbId));
-    } catch (e) {
-      setErrorMsg(String(e));
-    }
-  }, []);
+  const removeDbc = useCallback(
+    async (dbId: string) => {
+      try {
+        setDbcs(await canApi.removeDbc(dbId));
+        broadcastDataSync("dbc");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
 
-  const setDbcChannel = useCallback(async (dbId: string, channel: number | null) => {
-    try {
-      setDbcs(await canApi.setDbcChannel(dbId, channel));
-    } catch (e) {
-      setErrorMsg(String(e));
-    }
-  }, []);
+  const setDbcChannel = useCallback(
+    async (dbId: string, channel: number | null) => {
+      try {
+        setDbcs(await canApi.setDbcChannel(dbId, channel));
+        broadcastDataSync("dbc");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
 
   const refreshPlotSeries = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -390,22 +531,66 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const addPlotSeries = useCallback(async (def: PlotSeriesDef) => {
-    setErrorMsg(null);
-    try {
-      setPlotSeries(await canApi.addPlotSeries(def));
-    } catch (e) {
-      setErrorMsg(String(e));
-    }
-  }, []);
+  const addPlotSeries = useCallback(
+    async (def: PlotSeriesDef) => {
+      setErrorMsg(null);
+      try {
+        setPlotSeries(await canApi.addPlotSeries(def));
+        broadcastDataSync("plot");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
 
-  const removePlotSeries = useCallback(async (seriesId: string) => {
-    try {
-      setPlotSeries(await canApi.removePlotSeries(seriesId));
-    } catch (e) {
-      setErrorMsg(String(e));
-    }
-  }, []);
+  const removePlotSeries = useCallback(
+    async (seriesId: string) => {
+      try {
+        setPlotSeries(await canApi.removePlotSeries(seriesId));
+        broadcastDataSync("plot");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
+
+  // Listen to cross-window display & data updates from sibling Tauri windows
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlistenDisplay: (() => void) | null = null;
+    let unlistenData: (() => void) | null = null;
+    listen<{
+      sender: string;
+      theme: "dark" | "light";
+      fontScale: number;
+      menuBarSize: MenuBarSize;
+    }>("zqwl:display-sync", (ev) => {
+      const p = ev.payload;
+      if (!p || p.sender === windowInstanceIdRef.current) return;
+      applyingRemoteDisplayRef.current = true;
+      setTheme(p.theme);
+      setFontScale(p.fontScale);
+      setMenuBarSize(p.menuBarSize);
+    }).then((fn) => {
+      unlistenDisplay = fn;
+    });
+
+    listen<{ sender: string; kind: "dbc" | "plot" }>("zqwl:data-sync", (ev) => {
+      const p = ev.payload;
+      if (!p || p.sender === windowInstanceIdRef.current) return;
+      if (p.kind === "dbc") refreshDbcs();
+      else if (p.kind === "plot") refreshPlotSeries();
+    }).then((fn) => {
+      unlistenData = fn;
+    });
+
+    return () => {
+      unlistenDisplay?.();
+      unlistenData?.();
+    };
+  }, [refreshDbcs, refreshPlotSeries]);
 
   const quickAddDbcPlot = useCallback(
     async (opts: {
@@ -464,12 +649,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         periodicTasks,
         triggerRules,
         autoReconnect,
+        fontScale,
+        menuBarSize,
       };
       localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
     } catch {
       // Ignore storage quota errors
     }
-  }, [draftConfigs, enabledChannels, periodicTasks, triggerRules, autoReconnect]);
+  }, [draftConfigs, enabledChannels, periodicTasks, triggerRules, autoReconnect, fontScale, menuBarSize]);
 
   // USB hotplug auto-reconnect loop after unexpected disconnect
   useEffect(() => {
@@ -572,6 +759,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         refreshTriggerRules,
         theme,
         toggleTheme,
+        fontScale,
+        setFontScale,
+        menuBarSize,
+        setMenuBarSize,
+        resetDisplayPrefs,
         autoScroll,
         setAutoScroll,
         paused,

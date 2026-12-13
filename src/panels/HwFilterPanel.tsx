@@ -156,7 +156,7 @@ export function HwFilterPanel() {
         </button>
 
         {running && (
-          <span className="ml-auto flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+          <span className="ml-auto flex items-center gap-1 text-[0.75rem] font-medium text-amber-700 dark:text-amber-300">
             <ShieldAlert className="h-3.5 w-3.5" />
             需先停止通道后再读写硬件滤波器
           </span>
@@ -164,7 +164,7 @@ export function HwFilterPanel() {
       </div>
 
       {/* Info / Notice Strip */}
-      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-700 dark:border-slate-700/70 dark:bg-[#18202c] dark:text-slate-300">
+      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[0.75rem] text-slate-700 dark:border-slate-700/70 dark:bg-[#18202c] dark:text-slate-300">
         <span>
           掩码位规则：1 = 参与比对，0 = 屏蔽（例：STD ID=0x200 掩码=0x7F0 匹配 0x200..0x20F）。写入时自动紧凑排列启用的组，避免固件遇禁用组提前截断。
         </span>
@@ -180,7 +180,7 @@ export function HwFilterPanel() {
       <div className="flex-1 overflow-auto p-2.5">
         <table className="w-full border-collapse font-mono-code text-xs">
           <thead>
-            <tr className="border-b border-slate-300 bg-slate-200/70 text-left text-[11px] text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
+            <tr className="border-b border-slate-300 bg-slate-200/70 text-left text-[0.75rem] text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
               <th className="p-1.5">组号</th>
               <th className="p-1.5">启用</th>
               <th className="p-1.5">帧类型</th>

@@ -19,3 +19,7 @@ zqwl-dbc = { path = "../crates/zqwl-dbc" }
 zqwl-log = { path = "../crates/zqwl-log" }
 zqwl-proto = { path = "../crates/zqwl-proto" }
 zqwl-driver = { path = "../crates/zqwl-driver" }
+
+[features]
+# Embeds ../dist into the standalone binary (used by `tauri build` and release builds)
+custom-protocol = ["tauri/custom-protocol"]

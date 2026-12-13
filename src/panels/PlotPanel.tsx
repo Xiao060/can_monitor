@@ -72,6 +72,7 @@ function triggerDownload(filename: string, url: string) {
 export function PlotPanel() {
   const {
     theme,
+    fontScale,
     dbcs,
     plotSeries,
     addPlotSeries,
@@ -169,20 +170,25 @@ export function PlotPanel() {
     const gridStroke = isDark ? "rgba(148,163,184,0.16)" : "rgba(15,23,42,0.12)";
 
     const hasY2 = plotSeries.some((s) => rightAxisIds.has(s.seriesId));
+    const axisFont = `${Math.round(12 * fontScale)}px monospace`;
+    const axisSize = Math.round(64 * fontScale);
     const rect = host.getBoundingClientRect();
     const axes: uPlot.Axis[] = [
       {
         stroke: axisStroke,
+        font: axisFont,
         grid: { stroke: gridStroke, width: 1 },
         ticks: { stroke: gridStroke },
+        size: Math.round(40 * fontScale),
         values: (_u, vals) => vals.map((v) => `${v.toFixed(2)}s`),
       },
       {
         scale: "y",
         stroke: axisStroke,
+        font: axisFont,
         grid: { stroke: gridStroke, width: 1 },
         ticks: { stroke: gridStroke },
-        size: 64,
+        size: axisSize,
       },
     ];
     if (hasY2) {
@@ -190,9 +196,10 @@ export function PlotPanel() {
         scale: "y2",
         side: 1,
         stroke: "#f59e0b",
+        font: axisFont,
         grid: { show: false },
         ticks: { stroke: gridStroke },
-        size: 64,
+        size: axisSize,
       });
     }
 
@@ -288,7 +295,7 @@ export function PlotPanel() {
       u.destroy();
       uplotRef.current = null;
     };
-  }, [theme, seriesSignature]);
+  }, [theme, fontScale, seriesSignature]);
 
   // Feed live snapshot into uPlot without recreating it
   useEffect(() => {
@@ -381,7 +388,7 @@ export function PlotPanel() {
         <button
           type="button"
           onClick={() => setShowAddForm((v) => !v)}
-          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500"
+          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[0.75rem] font-medium text-white hover:bg-sky-500"
         >
           <Plus className="h-3 w-3" />
           添加信号 ({plotSeries.length}/16)
@@ -403,7 +410,7 @@ export function PlotPanel() {
         <button
           type="button"
           onClick={() => setPaused((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
             paused
               ? "bg-amber-600 text-white"
               : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
@@ -426,7 +433,7 @@ export function PlotPanel() {
               return next;
             });
           }}
-          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
             cursorsOn
               ? "bg-pink-600 text-white"
               : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
@@ -442,7 +449,7 @@ export function PlotPanel() {
             type="button"
             onClick={handleExportPng}
             disabled={plotSeries.length === 0}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-200 disabled:opacity-40 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 disabled:opacity-40 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
           >
             <Camera className="h-3 w-3" />
             PNG
@@ -451,7 +458,7 @@ export function PlotPanel() {
             type="button"
             onClick={handleExportCsv}
             disabled={plotSeries.length === 0}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-200 disabled:opacity-40 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 disabled:opacity-40 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100"
           >
             <Download className="h-3 w-3" />
             CSV
@@ -459,7 +466,7 @@ export function PlotPanel() {
           <button
             type="button"
             onClick={() => canApi.clearPlotData()}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:text-rose-300"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:text-rose-300"
           >
             <Trash2 className="h-3 w-3" />
             清波形
@@ -474,7 +481,7 @@ export function PlotPanel() {
             <button
               type="button"
               onClick={() => setAddTab("dbc")}
-              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+              className={`rounded px-2 py-0.5 text-[0.75rem] font-medium ${
                 addTab === "dbc"
                   ? "bg-teal-600 text-white"
                   : "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200"
@@ -485,7 +492,7 @@ export function PlotPanel() {
             <button
               type="button"
               onClick={() => setAddTab("raw")}
-              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+              className={`rounded px-2 py-0.5 text-[0.75rem] font-medium ${
                 addTab === "raw"
                   ? "bg-violet-600 text-white"
                   : "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200"
@@ -498,7 +505,7 @@ export function PlotPanel() {
               onChange={(e) =>
                 setAddChannel(e.target.value === "all" ? null : Number(e.target.value))
               }
-              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] dark:border-slate-600 dark:bg-[#141923]"
+              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[0.75rem] dark:border-slate-600 dark:bg-[#141923]"
             >
               <option value="all">全部通道</option>
               <option value="0">仅 CAN0</option>
@@ -520,7 +527,7 @@ export function PlotPanel() {
                 <button
                   type="button"
                   onClick={() => loadDemoDbc(null)}
-                  className="rounded bg-teal-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-teal-500"
+                  className="rounded bg-teal-600 px-2 py-0.5 text-[0.75rem] font-medium text-white hover:bg-teal-500"
                 >
                   一键加载示例 DBC
                 </button>
@@ -678,7 +685,7 @@ export function PlotPanel() {
 
       {/* Dual Cursor Measurement Banner */}
       {cursorsOn && (
-        <div className="flex flex-wrap items-center gap-3 border-b border-pink-500/40 bg-pink-500/10 px-3 py-1 font-mono-code text-[11px]">
+        <div className="flex flex-wrap items-center gap-3 border-b border-pink-500/40 bg-pink-500/10 px-3 py-1 font-mono-code text-[0.75rem]">
           <span className="font-sans font-semibold text-pink-700 dark:text-pink-300">
             双游标测量（点击波形图放置游标 {nextCursorSlot}）:
           </span>
@@ -700,7 +707,7 @@ export function PlotPanel() {
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-slate-600 dark:text-slate-300">
             <LineChart className="h-9 w-9 text-slate-400" />
             <div className="font-semibold">尚未订阅曲线信号</div>
-            <div className="text-[11px]">
+            <div className="text-[0.75rem]">
               点击上方“添加信号”，或在“监控/DBC 数据库”面板中点击任意信号旁的“曲线”按钮一键加入
             </div>
           </div>
@@ -711,8 +718,8 @@ export function PlotPanel() {
 
       {/* Bottom Legend & Statistics Table */}
       {plotSeries.length > 0 && (
-        <div className="max-h-36 overflow-auto border-t border-slate-300 bg-slate-100 px-2.5 py-1.5 font-mono-code text-[11px] dark:border-slate-700 dark:bg-[#1b2230]">
-          <div className="grid grid-cols-[180px_42px_90px_80px_80px_80px_1fr_32px] items-center gap-2 border-b border-slate-300 pb-0.5 font-sans text-[10px] font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-400">
+        <div className="max-h-36 overflow-auto border-t border-slate-300 bg-slate-100 px-2.5 py-1.5 font-mono-code text-[0.75rem] dark:border-slate-700 dark:bg-[#1b2230]">
+          <div className="grid grid-cols-[11.5rem_3.2rem_5.5rem_5rem_5rem_5rem_1fr_2rem] items-center gap-2 border-b border-slate-300 pb-0.5 font-sans text-[0.6875rem] font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-400">
             <span>信号</span>
             <span className="text-center">Y轴</span>
             <span className="text-right">当前值</span>
@@ -731,7 +738,7 @@ export function PlotPanel() {
             return (
               <div
                 key={def.seriesId}
-                className="grid grid-cols-[180px_42px_90px_80px_80px_80px_1fr_32px] items-center gap-2 border-b border-slate-200/70 py-0.5 last:border-b-0 dark:border-slate-800"
+                className="grid grid-cols-[11.5rem_3.2rem_5.5rem_5rem_5rem_5rem_1fr_2rem] items-center gap-2 border-b border-slate-200/70 py-0.5 last:border-b-0 dark:border-slate-800"
               >
                 <span className="flex items-center gap-1.5 truncate font-sans font-semibold text-slate-900 dark:text-white">
                   <span
@@ -740,7 +747,7 @@ export function PlotPanel() {
                   />
                   <span className="truncate">{def.label}</span>
                   {def.unit && (
-                    <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                    <span className="text-[0.6875rem] font-normal text-slate-500 dark:text-slate-400">
                       ({def.unit})
                     </span>
                   )}
@@ -748,7 +755,7 @@ export function PlotPanel() {
                 <button
                   type="button"
                   onClick={() => toggleSeriesAxis(def.seriesId)}
-                  className={`justify-self-center rounded px-1.5 py-0 text-[10px] font-bold ${
+                  className={`justify-self-center rounded px-1.5 py-0 text-[0.6875rem] font-bold ${
                     isY2
                       ? "bg-amber-500/25 text-amber-800 dark:text-amber-300"
                       : "bg-slate-200 text-slate-700 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-200"

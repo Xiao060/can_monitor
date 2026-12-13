@@ -300,7 +300,7 @@ export function TxPanel() {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
             title="从 JSON 导入定时列表与触发规则"
           >
             <Upload className="h-3 w-3" />
@@ -309,7 +309,7 @@ export function TxPanel() {
           <button
             type="button"
             onClick={handleExportJson}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
             title="导出当前定时列表与触发规则为 JSON"
           >
             <Download className="h-3 w-3" />
@@ -411,7 +411,7 @@ export function TxPanel() {
 
             {/* Dynamic Data Rule */}
             <div className="ml-auto flex items-center gap-1">
-              <span className="text-[11px] text-slate-700 dark:text-slate-300">数据规则:</span>
+              <span className="text-[0.75rem] text-slate-700 dark:text-slate-300">数据规则:</span>
               <select
                 value={ruleKind}
                 onChange={(e) => setRuleKind(e.target.value as DataRule["kind"])}
@@ -461,7 +461,7 @@ export function TxPanel() {
                   type="button"
                   disabled={isRemote}
                   onClick={() => fillPattern(m)}
-                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
                 >
                   {label}
                 </button>
@@ -470,7 +470,7 @@ export function TxPanel() {
                 type="button"
                 disabled={isRemote}
                 onClick={() => fillPattern("rand")}
-                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
               >
                 <Shuffle className="h-3 w-3" />
                 随机
@@ -480,7 +480,7 @@ export function TxPanel() {
 
           {/* Row 3: Send & Add to Periodic */}
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1 text-[11px] text-slate-700 dark:text-slate-300">
+            <label className="flex items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
               发送次数
               <input
                 type="number"
@@ -492,7 +492,7 @@ export function TxPanel() {
               />
             </label>
 
-            <label className="flex items-center gap-1 text-[11px] text-slate-700 dark:text-slate-300">
+            <label className="flex items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
               间隔 (ms, 0=线速)
               <input
                 type="number"
@@ -517,7 +517,7 @@ export function TxPanel() {
             </button>
 
             <div className="ml-auto flex items-center gap-1.5">
-              <label className="flex items-center gap-1 text-[11px] text-slate-700 dark:text-slate-300">
+              <label className="flex items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
                 周期 (ms)
                 <input
                   type="number"
@@ -550,7 +550,7 @@ export function TxPanel() {
               暂无定时任务；在“快捷发送”中配置帧与数据规则后点击“加入定时列表”即可由 Rust 高精度线程周期发送。
             </div>
           ) : (
-            <table className="w-full border-collapse font-mono-code text-[11px]">
+            <table className="w-full border-collapse font-mono-code text-[0.75rem]">
               <thead>
                 <tr className="border-b border-slate-300 text-left text-slate-700 dark:border-slate-700 dark:text-slate-200">
                   <th className="p-1.5">启用</th>
@@ -636,7 +636,7 @@ export function TxPanel() {
       {tab === "trigger" && (
         <div className="flex flex-1 flex-col gap-2 overflow-auto p-2.5">
           {/* New Trigger Rule Bar */}
-          <div className="flex flex-wrap items-center gap-1.5 rounded border border-slate-300 bg-white p-2 text-[11px] dark:border-slate-700 dark:bg-[#1c2331]">
+          <div className="flex flex-wrap items-center gap-1.5 rounded border border-slate-300 bg-white p-2 text-[0.75rem] dark:border-slate-700 dark:bg-[#1c2331]">
             <span className="font-semibold text-sky-700 dark:text-sky-300">收到</span>
             <select
               value={trigRxCh}
@@ -712,7 +712,7 @@ export function TxPanel() {
               暂无触发应答规则（例如：短接 CAN0↔CAN1 时可配置 CAN1 收到 0x123 自动回复 0x456）
             </div>
           ) : (
-            <table className="w-full border-collapse font-mono-code text-[11px]">
+            <table className="w-full border-collapse font-mono-code text-[0.75rem]">
               <thead>
                 <tr className="border-b border-slate-300 text-left text-slate-700 dark:border-slate-700 dark:text-slate-200">
                   <th className="p-1.5">启用</th>
