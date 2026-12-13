@@ -317,8 +317,11 @@ where
         return UdsExchangeResultDto::err(0, payload, "UDS 请求载荷不能为空".into(), 0.0, 0, 0);
     }
     let req_sid = payload[0];
-    let suppress_pos = matches!(req_sid, 0x10 | 0x11 | 0x28 | 0x3E | 0x85)
-        && payload.len() >= 2
+    // ISO 14229-1: all services with a sub-function byte support bit 7 suppressPosRspMsgIndicationBit.
+    let suppress_pos = matches!(
+        req_sid,
+        0x10 | 0x11 | 0x19 | 0x27 | 0x28 | 0x29 | 0x2C | 0x31 | 0x3E | 0x83 | 0x85 | 0x86 | 0x87
+    ) && payload.len() >= 2
         && (payload[1] & 0x80) != 0;
 
     let max_dl = normalize_tx_dl(cfg.tx_dl, cfg.is_fd);
@@ -700,52 +703,406 @@ pub fn decode_uds_response(
         format!("非预期响应首字节 0x{:02X} ({}B)", resp[0], resp.len())
     };
 
-    // Decode 0x62 ReadDataByIdentifier ASCII preview
-    if resp[0] == 0x62 && resp.len() >= 3 {
-        let did = u16::from_be_bytes([resp[1], resp[2]]);
-        let val = &resp[3..];
-        let printable = val.iter().all(|&b| (0x20..=0x7E).contains(&b));
-        if printable && !val.is_empty() {
-            let txt = String::from_utf8_lossy(val).into_owned();
-            summary = format!("DID 0x{did:04X} = \"{txt}\" ({}B)", val.len());
-            ascii_preview = Some(txt);
-        } else {
-            summary = format!("DID 0x{did:04X} 返回 {} 字节", val.len());
+    match resp[0] {
+        // 0x10 DiagnosticSessionControl
+        0x50 if resp.len() >= 2 => {
+            let sub = resp[1];
+            let sess_name = match sub {
+                0x01 => "DefaultSession",
+                0x02 => "ProgrammingSession",
+                0x03 => "ExtendedDiagnosticSession",
+                0x04 => "SafetySystemDiagnosticSession",
+                _ => "CustomSession",
+            };
+            if resp.len() >= 6 {
+                let p2 = u16::from_be_bytes([resp[2], resp[3]]);
+                let p2_star_ms = (u16::from_be_bytes([resp[4], resp[5]]) as u32) * 10;
+                summary = format!(
+                    "会话切换 0x{sub:02X} ({sess_name}) · P2={p2}ms, P2*={p2_star_ms}ms"
+                );
+            } else {
+                summary = format!("会话切换 0x{sub:02X} ({sess_name})");
+            }
         }
-    }
-
-    // Decode 0x59 0x02 / 0x0A DTC list (each DTC is 4 bytes: [hi, mid, lo, status])
-    if resp[0] == 0x59 && resp.len() >= 3 && matches!(resp[1], 0x02 | 0x0A) {
-        let avail_mask = resp[2];
-        let mut i = 3;
-        while i + 4 <= resp.len() {
-            let b0 = resp[i];
-            let b1 = resp[i + 1];
-            let b2 = resp[i + 2];
-            let st = resp[i + 3];
-            dtcs.push(DtcItemDto {
-                code: format_iso_dtc(b0, b1, b2),
-                raw_hex: format!("{b0:02X}{b1:02X}{b2:02X}"),
-                status_byte: st,
-                flags: decode_dtc_status(st),
-            });
-            i += 4;
+        // 0x11 ECUReset
+        0x51 if resp.len() >= 2 => {
+            let sub = resp[1];
+            let rname = match sub {
+                0x01 => "HardReset",
+                0x02 => "KeyOffOnReset",
+                0x03 => "SoftReset",
+                0x04 => "EnableRapidPowerShutDown",
+                0x05 => "DisableRapidPowerShutDown",
+                _ => "CustomReset",
+            };
+            if sub == 0x04 && resp.len() >= 3 {
+                summary = format!("ECU 复位 0x{sub:02X} ({rname}), PowerDownTime={}s", resp[2]);
+            } else {
+                summary = format!("ECU 复位 0x{sub:02X} ({rname}) 已确认");
+            }
         }
-        summary = format!(
-            "读取到 {} 条 DTC (可用状态掩码 0x{avail_mask:02X})",
-            dtcs.len()
-        );
-    }
-
-    // Decode 0x67 SecurityAccess Seed / Key
-    if resp[0] == 0x67 && resp.len() >= 2 {
-        let sub = resp[1];
-        if sub % 2 == 1 {
-            let seed_hex: Vec<String> = resp[2..].iter().map(|b| format!("{b:02X}")).collect();
-            summary = format!("安全访问 Level 0x{sub:02X} Seed = {}", seed_hex.join(" "));
-        } else {
-            summary = format!("安全访问 Level 0x{sub:02X} 解锁成功");
+        // 0x14 ClearDiagnosticInformation
+        0x54 => {
+            summary = "已清除指定分组 DTC 故障码".into();
         }
+        // 0x19 ReadDTCInformation
+        0x59 if resp.len() >= 2 => {
+            let sub = resp[1];
+            match sub {
+                0x01 | 0x07 | 0x11 | 0x12 if resp.len() >= 6 => {
+                    let avail = resp[2];
+                    let fmt_id = resp[3];
+                    let count = u16::from_be_bytes([resp[4], resp[5]]);
+                    let fmt_name = match fmt_id {
+                        0x00 => "SAE_J2012-DA_00",
+                        0x01 => "ISO_14229-1",
+                        0x02 => "SAE_J1939-73",
+                        0x03 => "ISO_11992-4",
+                        0x04 => "SAE_J2012-DA_04",
+                        _ => "Custom",
+                    };
+                    summary = format!(
+                        "DTC 数量 = {count} (格式 0x{fmt_id:02X} {fmt_name}, 可用掩码 0x{avail:02X})"
+                    );
+                }
+                0x02 | 0x0A | 0x0B | 0x0C | 0x0D | 0x0E | 0x0F | 0x13 | 0x15 if resp.len() >= 3 => {
+                    let avail = resp[2];
+                    let mut i = 3;
+                    while i + 4 <= resp.len() {
+                        dtcs.push(DtcItemDto {
+                            code: format_iso_dtc(resp[i], resp[i + 1], resp[i + 2]),
+                            raw_hex: format!("{:02X}{:02X}{:02X}", resp[i], resp[i + 1], resp[i + 2]),
+                            status_byte: resp[i + 3],
+                            flags: decode_dtc_status(resp[i + 3]),
+                        });
+                        i += 4;
+                    }
+                    summary = format!(
+                        "0x19/{sub:02X} 读取到 {} 条 DTC (可用状态掩码 0x{avail:02X})",
+                        dtcs.len()
+                    );
+                }
+                0x17 if resp.len() >= 4 => {
+                    let mem_sel = resp[2];
+                    let avail = resp[3];
+                    let mut i = 4;
+                    while i + 4 <= resp.len() {
+                        dtcs.push(DtcItemDto {
+                            code: format_iso_dtc(resp[i], resp[i + 1], resp[i + 2]),
+                            raw_hex: format!("{:02X}{:02X}{:02X}", resp[i], resp[i + 1], resp[i + 2]),
+                            status_byte: resp[i + 3],
+                            flags: decode_dtc_status(resp[i + 3]),
+                        });
+                        i += 4;
+                    }
+                    summary = format!(
+                        "用户自定义存储区 0x{mem_sel:02X} 读取到 {} 条 DTC (掩码 0x{avail:02X})",
+                        dtcs.len()
+                    );
+                }
+                0x08 | 0x09 if resp.len() >= 3 => {
+                    let avail = resp[2];
+                    let mut i = 3;
+                    while i + 6 <= resp.len() {
+                        let sev = resp[i];
+                        let fu = resp[i + 1];
+                        let mut flags = decode_dtc_status(resp[i + 5]);
+                        flags.insert(0, format!("Sev=0x{sev:02X}/FU=0x{fu:02X}"));
+                        dtcs.push(DtcItemDto {
+                            code: format_iso_dtc(resp[i + 2], resp[i + 3], resp[i + 4]),
+                            raw_hex: format!(
+                                "{:02X}{:02X}{:02X}",
+                                resp[i + 2],
+                                resp[i + 3],
+                                resp[i + 4]
+                            ),
+                            status_byte: resp[i + 5],
+                            flags,
+                        });
+                        i += 6;
+                    }
+                    summary = format!(
+                        "0x19/{sub:02X} 严重度 DTC 记录 {} 条 (掩码 0x{avail:02X})",
+                        dtcs.len()
+                    );
+                }
+                0x03 => {
+                    let mut i = 2;
+                    while i + 4 <= resp.len() {
+                        let rec_no = resp[i + 3];
+                        dtcs.push(DtcItemDto {
+                            code: format_iso_dtc(resp[i], resp[i + 1], resp[i + 2]),
+                            raw_hex: format!("{:02X}{:02X}{:02X}", resp[i], resp[i + 1], resp[i + 2]),
+                            status_byte: rec_no,
+                            flags: vec![format!("SnapshotRecord#0x{rec_no:02X}")],
+                        });
+                        i += 4;
+                    }
+                    summary = format!("读取到 {} 条 DTC 快照标识", dtcs.len());
+                }
+                0x14 => {
+                    let mut i = 2;
+                    while i + 4 <= resp.len() {
+                        let fdc = resp[i + 3] as i8;
+                        dtcs.push(DtcItemDto {
+                            code: format_iso_dtc(resp[i], resp[i + 1], resp[i + 2]),
+                            raw_hex: format!("{:02X}{:02X}{:02X}", resp[i], resp[i + 1], resp[i + 2]),
+                            status_byte: resp[i + 3],
+                            flags: vec![format!("FDC={fdc}")],
+                        });
+                        i += 4;
+                    }
+                    summary = format!("读取到 {} 条 DTC 故障检测计数器 (FDC)", dtcs.len());
+                }
+                0x04 | 0x06 | 0x10 if resp.len() >= 6 => {
+                    let code = format_iso_dtc(resp[2], resp[3], resp[4]);
+                    let st = resp[5];
+                    dtcs.push(DtcItemDto {
+                        code: code.clone(),
+                        raw_hex: format!("{:02X}{:02X}{:02X}", resp[2], resp[3], resp[4]),
+                        status_byte: st,
+                        flags: decode_dtc_status(st),
+                    });
+                    summary = format!(
+                        "DTC {code} {} 记录 ({}B)",
+                        if sub == 0x04 { "快照" } else { "扩展数据" },
+                        resp.len().saturating_sub(6)
+                    );
+                }
+                _ => {
+                    summary = format!("ReadDTCInformation 子功能 0x{sub:02X} 返回 {}B", resp.len() - 2);
+                }
+            }
+        }
+        // 0x22 ReadDataByIdentifier
+        0x62 if resp.len() >= 3 => {
+            let did = u16::from_be_bytes([resp[1], resp[2]]);
+            let val = &resp[3..];
+            let printable = !val.is_empty() && val.iter().all(|&b| (0x20..=0x7E).contains(&b));
+            if printable {
+                let txt = String::from_utf8_lossy(val).into_owned();
+                summary = format!("DID 0x{did:04X} = \"{txt}\" ({}B)", val.len());
+                ascii_preview = Some(txt);
+            } else {
+                summary = format!("DID 0x{did:04X} (及后续) 返回 {} 字节", val.len());
+            }
+        }
+        // 0x23 ReadMemoryByAddress
+        0x63 => {
+            summary = format!("读取内存成功，返回 {} 字节", resp.len().saturating_sub(1));
+        }
+        // 0x24 ReadScalingDataByIdentifier
+        0x64 if resp.len() >= 3 => {
+            let did = u16::from_be_bytes([resp[1], resp[2]]);
+            let scale_type = resp.get(3).map(|b| match b >> 4 {
+                0x0 => "UnsignedInt",
+                0x1 => "SignedInt",
+                0x2 => "BitMapped(NoMask)",
+                0x3 => "BitMapped(WithMask)",
+                0x4 => "BCD",
+                0x5 => "StateEncoded",
+                0x6 => "ASCII",
+                0x7 => "SignedFloat",
+                0x8 => "Packet",
+                0x9 => "Formula",
+                0xA => "Unit/Format",
+                0xB => "StateAndConnType",
+                _ => "Reserved",
+            }).unwrap_or("-");
+            summary = format!(
+                "DID 0x{did:04X} 缩放定义: {scale_type} ({}B)",
+                resp.len().saturating_sub(3)
+            );
+        }
+        // 0x27 SecurityAccess
+        0x67 if resp.len() >= 2 => {
+            let sub = resp[1];
+            if sub % 2 == 1 {
+                let seed_hex: Vec<String> = resp[2..].iter().map(|b| format!("{b:02X}")).collect();
+                summary = format!("安全访问 Level 0x{sub:02X} Seed = {}", seed_hex.join(" "));
+            } else {
+                summary = format!("安全访问 Level 0x{sub:02X} 解锁成功");
+            }
+        }
+        // 0x28 CommunicationControl
+        0x68 if resp.len() >= 2 => {
+            let sub = resp[1];
+            let label = match sub {
+                0x00 => "EnableRxAndTx",
+                0x01 => "EnableRxAndDisableTx",
+                0x02 => "DisableRxAndEnableTx",
+                0x03 => "DisableRxAndTx",
+                0x04 => "EnableRxDisableTx(Enhanced)",
+                0x05 => "EnableRxAndTx(Enhanced)",
+                _ => "Custom",
+            };
+            summary = format!("通信控制 0x{sub:02X} ({label}) 已生效");
+        }
+        // 0x29 Authentication (ISO 14229-1:2020)
+        0x69 if resp.len() >= 3 => {
+            let sub = resp[1];
+            let ret = resp[2];
+            let ret_desc = match ret {
+                0x00 => "RequestAccepted",
+                0x01 => "GeneralReject",
+                0x02 => "AuthenticationConfiguration_APCE",
+                0x03 => "AuthenticationConfiguration_ACR_Asymmetric",
+                0x04 => "AuthenticationConfiguration_ACR_Symmetric",
+                0x10 => "DeAuthenticationSuccessful",
+                0x11 => "CertificateVerified_OwnershipVerificationNecessary",
+                0x12 => "OwnershipVerified_AuthenticationComplete",
+                0x13 => "CertificateVerified",
+                _ => "OEM/CustomReturnValue",
+            };
+            summary = format!(
+                "身份认证 0x29/{sub:02X} 返回 0x{ret:02X} ({ret_desc}), 附加 {}B",
+                resp.len().saturating_sub(3)
+            );
+        }
+        // 0x2A ReadDataByPeriodicIdentifier
+        0x6A => {
+            summary = "周期 DID 读取配置已确认".into();
+        }
+        // 0x2C DynamicallyDefineDataIdentifier
+        0x6C if resp.len() >= 2 => {
+            let sub = resp[1];
+            let act = match sub {
+                0x01 => "DefineByIdentifier",
+                0x02 => "DefineByMemoryAddress",
+                0x03 => "ClearDynamicDID",
+                _ => "Custom",
+            };
+            if resp.len() >= 4 {
+                let did = u16::from_be_bytes([resp[2], resp[3]]);
+                summary = format!("动态 DID 0x{did:04X} ({act}) 成功");
+            } else {
+                summary = format!("动态 DID ({act}) 成功");
+            }
+        }
+        // 0x2E WriteDataByIdentifier
+        0x6E if resp.len() >= 3 => {
+            let did = u16::from_be_bytes([resp[1], resp[2]]);
+            summary = format!("写入 DID 0x{did:04X} 成功");
+        }
+        // 0x2F InputOutputControlByIdentifier
+        0x6F if resp.len() >= 3 => {
+            let did = u16::from_be_bytes([resp[1], resp[2]]);
+            summary = format!(
+                "IO 控制 DID 0x{did:04X} 成功 (状态记录 {}B)",
+                resp.len().saturating_sub(3)
+            );
+        }
+        // 0x31 RoutineControl
+        0x71 if resp.len() >= 4 => {
+            let sub = resp[1];
+            let act = match sub {
+                0x01 => "StartRoutine",
+                0x02 => "StopRoutine",
+                0x03 => "RequestRoutineResults",
+                _ => "Custom",
+            };
+            let rid = u16::from_be_bytes([resp[2], resp[3]]);
+            summary = format!(
+                "例行控制 {act} RID=0x{rid:04X} (状态 {}B)",
+                resp.len().saturating_sub(4)
+            );
+        }
+        // 0x34 RequestDownload / 0x35 RequestUpload
+        0x74 | 0x75 if resp.len() >= 2 => {
+            let lfi_bytes = ((resp[1] >> 4) & 0x0F) as usize;
+            let dir = if resp[0] == 0x74 { "下载" } else { "上传" };
+            if lfi_bytes > 0 && lfi_bytes <= 8 && resp.len() >= 2 + lfi_bytes {
+                let mut max_blk = 0u64;
+                for &b in &resp[2..2 + lfi_bytes] {
+                    max_blk = (max_blk << 8) | (b as u64);
+                }
+                summary = format!("请求{dir}已批准 · maxNumberOfBlockLength = {max_blk} B (0x{max_blk:X})");
+            } else {
+                summary = format!("请求{dir}已批准 ({}B)", resp.len());
+            }
+        }
+        // 0x36 TransferData
+        0x76 if resp.len() >= 2 => {
+            summary = format!(
+                "数据传输块 BSC=0x{:02X} 成功 (回传 {}B)",
+                resp[1],
+                resp.len().saturating_sub(2)
+            );
+        }
+        // 0x37 RequestTransferExit
+        0x77 => {
+            summary = format!("退出传输成功 (校验记录 {}B)", resp.len().saturating_sub(1));
+        }
+        // 0x38 RequestFileTransfer
+        0x78 if resp.len() >= 2 => {
+            let mode = resp[1];
+            let mname = match mode {
+                0x01 => "AddFile",
+                0x02 => "DeleteFile",
+                0x03 => "ReplaceFile",
+                0x04 => "ReadFile",
+                0x05 => "ReadDir",
+                0x06 => "ResumeFile",
+                _ => "Custom",
+            };
+            summary = format!("文件传输 {mname} (0x{mode:02X}) 已确认 ({}B)", resp.len());
+        }
+        // 0x3D WriteMemoryByAddress
+        0x7D => {
+            summary = format!("写入内存成功 (回显 {}B)", resp.len().saturating_sub(1));
+        }
+        // 0x3E TesterPresent
+        0x7E => {
+            summary = "诊断仪在线心跳 (TesterPresent) OK".into();
+        }
+        // 0x83 AccessTimingParameter
+        0xC3 if resp.len() >= 2 => {
+            let sub = resp[1];
+            if resp.len() >= 6 {
+                let p2 = u16::from_be_bytes([resp[2], resp[3]]);
+                let p2s = (u16::from_be_bytes([resp[4], resp[5]]) as u32) * 10;
+                summary = format!("时序参数 0x83/{sub:02X}: P2={p2}ms, P2*={p2s}ms");
+            } else {
+                summary = format!("时序参数 0x83/{sub:02X} 已确认");
+            }
+        }
+        // 0x84 SecuredDataTransmission
+        0xC4 => {
+            summary = format!("安全数据传输响应 ({}B)", resp.len().saturating_sub(1));
+        }
+        // 0x85 ControlDTCSetting
+        0xC5 if resp.len() >= 2 => {
+            let st = match resp[1] {
+                0x01 => "ON (开启 DTC 记录)",
+                0x02 => "OFF (停止 DTC 记录)",
+                _ => "Custom",
+            };
+            summary = format!("DTC 设置控制: {st}");
+        }
+        // 0x86 ResponseOnEvent
+        0xC6 if resp.len() >= 2 => {
+            let sub = resp[1];
+            if resp.len() >= 4 {
+                summary = format!(
+                    "事件响应 0x86/{sub:02X}: 已识别事件={} 窗口=0x{:02X}",
+                    resp[2], resp[3]
+                );
+            } else {
+                summary = format!("事件响应 0x86/{sub:02X} 已确认");
+            }
+        }
+        // 0x87 LinkControl
+        0xC7 if resp.len() >= 2 => {
+            let sub = resp[1];
+            let act = match sub {
+                0x01 => "VerifyFixedBaudrate",
+                0x02 => "VerifySpecificBaudrate",
+                0x03 => "TransitionMode",
+                _ => "Custom",
+            };
+            summary = format!("链路控制 0x87/{sub:02X} ({act}) 已确认");
+        }
+        _ => {}
     }
 
     UdsExchangeResultDto {
@@ -833,23 +1190,33 @@ pub fn compute_security_key(seed: &[u8], algo: SecurityAlgo, mask: u32) -> Vec<u
 
 pub fn sid_name(sid: u8) -> &'static str {
     match sid {
-        0x10 => "DiagnosticSessionControl (会话控制)",
+        0x10 => "DiagnosticSessionControl (诊断会话控制)",
         0x11 => "ECUReset (ECU 复位)",
         0x14 => "ClearDiagnosticInformation (清除 DTC)",
-        0x19 => "ReadDTCInformation (读取 DTC)",
-        0x22 => "ReadDataByIdentifier (读 DID)",
-        0x23 => "ReadMemoryByAddress (读内存)",
+        0x19 => "ReadDTCInformation (读取 DTC 信息)",
+        0x22 => "ReadDataByIdentifier (按 DID 读数据)",
+        0x23 => "ReadMemoryByAddress (按地址读内存)",
+        0x24 => "ReadScalingDataByIdentifier (读 DID 缩放数据)",
         0x27 => "SecurityAccess (安全访问)",
         0x28 => "CommunicationControl (通信控制)",
-        0x2E => "WriteDataByIdentifier (写 DID)",
-        0x2F => "InputOutputControlById (IO 控制)",
-        0x31 => "RoutineControl (例行控制)",
+        0x29 => "Authentication (身份认证)",
+        0x2A => "ReadDataByPeriodicIdentifier (周期读取 DID)",
+        0x2C => "DynamicallyDefineDataIdentifier (动态定义 DID)",
+        0x2E => "WriteDataByIdentifier (按 DID 写数据)",
+        0x2F => "InputOutputControlByIdentifier (IO 控制)",
+        0x31 => "RoutineControl (例行程序控制)",
         0x34 => "RequestDownload (请求下载)",
         0x35 => "RequestUpload (请求上传)",
         0x36 => "TransferData (传输数据)",
-        0x37 => "RequestTransferExit (退出传输)",
+        0x37 => "RequestTransferExit (请求退出传输)",
+        0x38 => "RequestFileTransfer (请求文件传输)",
+        0x3D => "WriteMemoryByAddress (按地址写内存)",
         0x3E => "TesterPresent (诊断仪在线)",
+        0x83 => "AccessTimingParameter (访问时序参数)",
+        0x84 => "SecuredDataTransmission (安全数据传输)",
         0x85 => "ControlDTCSetting (DTC 设置控制)",
+        0x86 => "ResponseOnEvent (事件响应)",
+        0x87 => "LinkControl (链路控制)",
         _ => "Custom / Unknown Service",
     }
 }
@@ -865,11 +1232,30 @@ pub fn nrc_info(nrc: u8) -> (&'static str, &'static str) {
         0x22 => ("conditionsNotCorrect", "条件不满足"),
         0x24 => ("requestSequenceError", "请求顺序错误"),
         0x25 => ("noResponseFromSubnetComponent", "子网节点无响应"),
+        0x26 => ("failurePreventsExecutionOfRequestedAction", "故障阻止执行请求操作"),
         0x31 => ("requestOutOfRange", "请求参数超出范围"),
         0x33 => ("securityAccessDenied", "安全访问被拒绝（请先 0x27 解锁）"),
+        0x34 => ("authenticationRequired", "需要身份认证（请先执行 0x29）"),
         0x35 => ("invalidKey", "密钥无效"),
         0x36 => ("exceedNumberOfAttempts", "超过最大尝试次数"),
         0x37 => ("requiredTimeDelayNotExpired", "安全惩罚延时未到"),
+        0x38 => ("secureDataTransmissionRequired", "要求使用安全数据传输 (0x84)"),
+        0x39 => ("secureDataTransmissionNotAllowed", "不允许安全数据传输"),
+        0x3A => ("secureDataVerificationFailed", "安全数据校验失败"),
+        0x50 => ("certificateVerificationFailedInvalidTimePeriod", "证书校验失败：有效期无效"),
+        0x51 => ("certificateVerificationFailedInvalidSignature", "证书校验失败：签名无效"),
+        0x52 => ("certificateVerificationFailedInvalidChainOfTrust", "证书校验失败：信任链无效"),
+        0x53 => ("certificateVerificationFailedInvalidType", "证书校验失败：证书类型无效"),
+        0x54 => ("certificateVerificationFailedInvalidFormat", "证书校验失败：证书格式无效"),
+        0x55 => ("certificateVerificationFailedInvalidContent", "证书校验失败：证书内容无效"),
+        0x56 => ("certificateVerificationFailedInvalidScope", "证书校验失败：证书作用域无效"),
+        0x57 => ("certificateVerificationFailedInvalidCertificate", "证书校验失败：证书已被吊销/无效"),
+        0x58 => ("ownershipVerificationFailed", "所有权验证失败"),
+        0x59 => ("challengeCalculationFailed", "质询码计算失败"),
+        0x5A => ("settingAccessRightsFailed", "设置访问权限失败"),
+        0x5B => ("sessionKeyCreationDerivationFailed", "会话密钥派生失败"),
+        0x5C => ("configurationDataUsageFailed", "配置数据使用失败"),
+        0x5D => ("deAuthenticationFailed", "取消认证失败"),
         0x70 => ("uploadDownloadNotAccepted", "不允许上传/下载"),
         0x71 => ("transferDataSuspended", "数据传输暂停"),
         0x72 => ("generalProgrammingFailure", "编程/擦写失败"),
@@ -880,14 +1266,27 @@ pub fn nrc_info(nrc: u8) -> (&'static str, &'static str) {
         0x81 => ("rpmTooHigh", "转速过高"),
         0x82 => ("rpmTooLow", "转速过低"),
         0x83 => ("engineIsRunning", "发动机运行中"),
+        0x84 => ("engineIsNotRunning", "发动机未运行"),
+        0x85 => ("engineRunTimeTooLow", "发动机运行时间过短"),
+        0x86 => ("temperatureTooHigh", "温度过高"),
+        0x87 => ("temperatureTooLow", "温度过低"),
         0x88 => ("vehicleSpeedTooHigh", "车速过高"),
+        0x89 => ("vehicleSpeedTooLow", "车速过低"),
+        0x8A => ("throttlePedalTooHigh", "油门踏板开度过高"),
+        0x8B => ("throttlePedalTooLow", "油门踏板开度过低"),
+        0x8C => ("transmissionRangeNotInNeutral", "变速箱未处于空挡"),
+        0x8D => ("transmissionRangeNotInGear", "变速箱未挂挡"),
+        0x8F => ("brakeSwitchNotClosed", "制动开关未闭合"),
+        0x90 => ("shifterLeverNotInPark", "换挡杆未处于 P 挡"),
+        0x91 => ("torqueConverterClutchLocked", "变矩器离合器锁止"),
         0x92 => ("voltageTooHigh", "供电电压过高"),
         0x93 => ("voltageTooLow", "供电电压过低"),
+        0x94 => ("resourceTemporarilyNotAvailable", "资源暂时不可用"),
         _ => ("unknownNRC", "未知负响应码"),
     }
 }
 
-/// Built-in Virtual UDS ECU responder for Mock / self-test / loopback demos.
+/// Built-in Virtual UDS ECU responder supporting all 27 ISO 14229-1 (2013/2020) services.
 pub struct VirtualUdsEcu {
     pub enabled: bool,
     pub channel: u8,
@@ -899,10 +1298,22 @@ pub struct VirtualUdsEcu {
     pub pad_byte: u8,
     pub session: u8,
     pub unlocked: bool,
+    pub authenticated: bool,
+    pub dtc_setting_on: bool,
+    pub comm_control: u8,
     pub last_seed: [u8; 4],
     pub key_mask: u32,
     pub dids: HashMap<u16, Vec<u8>>,
+    pub dynamic_dids: HashMap<u16, Vec<u8>>,
+    pub io_states: HashMap<u16, Vec<u8>>,
+    pub memory: Vec<u8>,
     pub dtcs: Vec<[u8; 4]>,
+    pub transfer_active: Option<u8>, // Some(0x34=download, 0x35=upload, 0x38=file)
+    pub transfer_bsc: u8,
+    pub transfer_buf: Vec<u8>,
+    pub timing_p2: u16,
+    pub timing_p2_star_10ms: u16,
+    pub roe_events: u8,
     // Partial incoming multi-frame assembly
     rx_expected: usize,
     rx_buf: Vec<u8>,
@@ -914,10 +1325,21 @@ pub struct VirtualUdsEcu {
 impl Default for VirtualUdsEcu {
     fn default() -> Self {
         let mut dids = HashMap::new();
-        dids.insert(0xF190, b"ZQWLUCANFD200U001".to_vec()); // 17B VIN (multi-frame on CAN 2.0!)
+        dids.insert(0xF186, vec![0x01]);
         dids.insert(0xF187, b"ZQWL-VCU-2026".to_vec());
-        dids.insert(0xF195, b"SW_V2.3.0_CANFD".to_vec());
         dids.insert(0xF18A, b"ZQWL_TECH".to_vec());
+        dids.insert(0xF18B, vec![0x20, 0x26, 0x12, 0x13]);
+        dids.insert(0xF18C, b"SN202612130001".to_vec());
+        dids.insert(0xF190, b"ZQWLUCANFD200U001".to_vec()); // 17B VIN (multi-frame on CAN 2.0!)
+        dids.insert(0xF191, b"HW_REV_2.0".to_vec());
+        dids.insert(0xF195, b"SW_V2.3.0_CANFD".to_vec());
+        dids.insert(0xF197, b"ZQWL-EV-VCU".to_vec());
+        dids.insert(0xF201, vec![0x12, 0x34]);
+
+        let mut memory = vec![0u8; 4096];
+        for (i, b) in memory.iter_mut().enumerate() {
+            *b = (i & 0xFF) as u8;
+        }
         Self {
             enabled: false,
             channel: 0,
@@ -929,14 +1351,26 @@ impl Default for VirtualUdsEcu {
             pad_byte: 0x55,
             session: 0x01,
             unlocked: false,
+            authenticated: false,
+            dtc_setting_on: true,
+            comm_control: 0x00,
             last_seed: [0x12, 0x34, 0x56, 0x78],
             key_mask: 0xA55A_C33C,
             dids,
+            dynamic_dids: HashMap::new(),
+            io_states: HashMap::new(),
+            memory,
             dtcs: vec![
                 [0x01, 0x18, 0x00, 0x09], // P0118-00 TestFailed + Confirmed
                 [0xC1, 0x00, 0x87, 0x8C], // U0100-87 Pending + Confirmed + MIL
                 [0x50, 0x35, 0x1C, 0x24], // C1035-1C Pending + FailedSinceClear
             ],
+            transfer_active: None,
+            transfer_bsc: 1,
+            transfer_buf: Vec::new(),
+            timing_p2: 50,
+            timing_p2_star_10ms: 500,
+            roe_events: 0,
             rx_expected: 0,
             rx_buf: Vec::new(),
             rx_sn: 1,
@@ -1038,61 +1472,395 @@ impl VirtualUdsEcu {
         }
     }
 
+    fn parse_alfid_addr_len(req: &[u8], alfid_idx: usize) -> Result<(usize, usize, usize), u8> {
+        let alfid = *req.get(alfid_idx).ok_or(0x13u8)?;
+        let addr_len = (alfid & 0x0F) as usize;
+        let size_len = ((alfid >> 4) & 0x0F) as usize;
+        if !(1..=4).contains(&addr_len) || !(1..=4).contains(&size_len) {
+            return Err(0x31);
+        }
+        let needed = alfid_idx + 1 + addr_len + size_len;
+        if req.len() < needed {
+            return Err(0x13);
+        }
+        let mut addr = 0usize;
+        for &b in &req[alfid_idx + 1..alfid_idx + 1 + addr_len] {
+            addr = (addr << 8) | (b as usize);
+        }
+        let mut size = 0usize;
+        for &b in &req[alfid_idx + 1 + addr_len..needed] {
+            size = (size << 8) | (b as usize);
+        }
+        Ok((addr, size, needed))
+    }
+
     fn handle_service(&mut self, req: &[u8]) -> Option<Vec<u8>> {
         if req.is_empty() {
             return None;
         }
         let sid = req[0];
         match sid {
+            // 0x10 DiagnosticSessionControl
             0x10 => {
                 if req.len() < 2 {
                     return Some(vec![0x7F, sid, 0x13]);
                 }
                 let suppress = (req[1] & 0x80) != 0;
                 let sub = req[1] & 0x7F;
-                if !matches!(sub, 0x01..=0x03) {
+                if !matches!(sub, 0x01..=0x04 | 0x40..=0x7E) {
                     return Some(vec![0x7F, sid, 0x12]);
                 }
                 self.session = sub;
+                self.dids.insert(0xF186, vec![sub]);
                 if sub == 0x01 {
                     self.unlocked = false;
                 }
                 if suppress {
                     None
                 } else {
-                    Some(vec![0x50, sub, 0x00, 0x32, 0x01, 0xF4])
+                    let p2 = self.timing_p2.to_be_bytes();
+                    let p2s = self.timing_p2_star_10ms.to_be_bytes();
+                    Some(vec![0x50, sub, p2[0], p2[1], p2s[0], p2s[1]])
                 }
             }
+            // 0x11 ECUReset
             0x11 => {
                 if req.len() < 2 {
                     return Some(vec![0x7F, sid, 0x13]);
                 }
                 let suppress = (req[1] & 0x80) != 0;
                 let sub = req[1] & 0x7F;
+                if !matches!(sub, 0x01..=0x05 | 0x40..=0x7E) {
+                    return Some(vec![0x7F, sid, 0x12]);
+                }
                 self.session = 0x01;
+                self.dids.insert(0xF186, vec![0x01]);
                 self.unlocked = false;
-                if suppress { None } else { Some(vec![0x51, sub]) }
+                self.transfer_active = None;
+                if suppress {
+                    None
+                } else if sub == 0x04 {
+                    Some(vec![0x51, sub, 0x0A])
+                } else {
+                    Some(vec![0x51, sub])
+                }
             }
-            0x3E => {
+            // 0x14 ClearDiagnosticInformation
+            0x14 => {
+                if req.len() < 4 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                self.dtcs.clear();
+                Some(vec![0x54])
+            }
+            // 0x19 ReadDTCInformation (comprehensive sub-functions)
+            0x19 => {
                 if req.len() < 2 {
                     return Some(vec![0x7F, sid, 0x13]);
                 }
                 let suppress = (req[1] & 0x80) != 0;
-                if suppress { None } else { Some(vec![0x7E, req[1] & 0x7F]) }
+                let sub = req[1] & 0x7F;
+                let resp = match sub {
+                    0x01 | 0x07 | 0x11 | 0x12 => {
+                        let mask = if sub == 0x07 {
+                            req.get(3).copied().unwrap_or(0xFF)
+                        } else {
+                            req.get(2).copied().unwrap_or(0xFF)
+                        };
+                        let cnt = self
+                            .dtcs
+                            .iter()
+                            .filter(|d| (d[3] & mask) != 0)
+                            .count() as u16;
+                        vec![0x59, sub, 0xFF, 0x01, (cnt >> 8) as u8, cnt as u8]
+                    }
+                    0x02 | 0x0A | 0x0F | 0x13 | 0x15 => {
+                        let mask = req.get(2).copied().unwrap_or(0xFF);
+                        let mut r = vec![0x59, sub, 0xFF];
+                        for dtc in &self.dtcs {
+                            if matches!(sub, 0x0A | 0x15) || (dtc[3] & mask) != 0 {
+                                r.extend_from_slice(dtc);
+                            }
+                        }
+                        r
+                    }
+                    0x03 => {
+                        let mut r = vec![0x59, 0x03];
+                        for dtc in &self.dtcs {
+                            r.extend_from_slice(&dtc[0..3]);
+                            r.push(0x01); // snapshot record #1
+                        }
+                        r
+                    }
+                    0x04 | 0x06 | 0x10 => {
+                        if req.len() < 6 {
+                            return Some(vec![0x7F, sid, 0x13]);
+                        }
+                        let mut r = vec![0x59, sub, req[2], req[3], req[4], 0x09, req[5]];
+                        if sub == 0x04 {
+                            // 1 snapshot DID: 0xF186 = session
+                            r.extend_from_slice(&[0x01, 0xF1, 0x86, self.session]);
+                        } else {
+                            // Extended data: occurrence counter = 3, aging counter = 1
+                            r.extend_from_slice(&[0x03, 0x01]);
+                        }
+                        r
+                    }
+                    0x05 | 0x16 => {
+                        let rec = req.get(2).copied().unwrap_or(0x01);
+                        vec![0x59, sub, rec, 0x01, 0x18, 0x00, 0x09]
+                    }
+                    0x08 | 0x09 => {
+                        let mut r = vec![0x59, sub, 0xFF];
+                        for dtc in &self.dtcs {
+                            r.push(0x40); // severity: check immediately
+                            r.push(0x10); // functional unit
+                            r.extend_from_slice(dtc);
+                        }
+                        r
+                    }
+                    0x0B..=0x0E => {
+                        let mut r = vec![0x59, sub, 0xFF];
+                        if let Some(first) = self.dtcs.first() {
+                            r.extend_from_slice(first);
+                        }
+                        r
+                    }
+                    0x14 => {
+                        let mut r = vec![0x59, 0x14];
+                        for (idx, dtc) in self.dtcs.iter().enumerate() {
+                            r.extend_from_slice(&dtc[0..3]);
+                            r.push((32 + idx * 16) as u8); // positive FDC
+                        }
+                        r
+                    }
+                    0x17 => {
+                        let mask = req.get(2).copied().unwrap_or(0xFF);
+                        let mem = req.get(3).copied().unwrap_or(0x01);
+                        let mut r = vec![0x59, 0x17, mem, 0xFF];
+                        for dtc in &self.dtcs {
+                            if (dtc[3] & mask) != 0 {
+                                r.extend_from_slice(dtc);
+                            }
+                        }
+                        r
+                    }
+                    0x18 | 0x19 => {
+                        if req.len() < 7 {
+                            return Some(vec![0x7F, sid, 0x13]);
+                        }
+                        vec![0x59, sub, req[6], req[2], req[3], req[4], 0x09, req[5], 0x01]
+                    }
+                    0x42 | 0x55 | 0x56 => {
+                        let fg = req.get(2).copied().unwrap_or(0x33);
+                        let mut r = vec![0x59, sub, fg, 0xFF, 0x00];
+                        if let Some(first) = self.dtcs.first() {
+                            r.extend_from_slice(first);
+                        }
+                        r
+                    }
+                    _ => return Some(vec![0x7F, sid, 0x12]),
+                };
+                if suppress { None } else { Some(resp) }
             }
+            // 0x22 ReadDataByIdentifier (supports multiple DIDs + dynamic DIDs)
             0x22 => {
-                if req.len() < 3 {
+                if req.len() < 3 || (req.len() - 1) % 2 != 0 {
                     return Some(vec![0x7F, sid, 0x13]);
                 }
-                let did = u16::from_be_bytes([req[1], req[2]]);
-                if let Some(val) = self.dids.get(&did) {
-                    let mut r = vec![0x62, req[1], req[2]];
-                    r.extend_from_slice(val);
+                let mut r = vec![0x62];
+                let mut found_any = false;
+                let mut i = 1;
+                while i + 2 <= req.len() {
+                    let did = u16::from_be_bytes([req[i], req[i + 1]]);
+                    if let Some(val) = self.dids.get(&did).or_else(|| self.dynamic_dids.get(&did)) {
+                        r.push(req[i]);
+                        r.push(req[i + 1]);
+                        r.extend_from_slice(val);
+                        found_any = true;
+                    }
+                    i += 2;
+                }
+                if found_any {
                     Some(r)
                 } else {
                     Some(vec![0x7F, sid, 0x31])
                 }
             }
+            // 0x23 ReadMemoryByAddress
+            0x23 => match Self::parse_alfid_addr_len(req, 1) {
+                Ok((addr, size, _)) => {
+                    if size == 0 || size > 1024 || addr.saturating_add(size) > self.memory.len() {
+                        return Some(vec![0x7F, sid, 0x31]);
+                    }
+                    let mut r = vec![0x63];
+                    r.extend_from_slice(&self.memory[addr..addr + size]);
+                    Some(r)
+                }
+                Err(nrc) => Some(vec![0x7F, sid, nrc]),
+            },
+            // 0x24 ReadScalingDataByIdentifier
+            0x24 => {
+                if req.len() < 3 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                // Unsigned 2-byte numeric (0x02) + Formula (0x90) + Unit (0xA0)
+                Some(vec![0x64, req[1], req[2], 0x02, 0x90, 0x01, 0xA0, 0x07])
+            }
+            // 0x27 SecurityAccess (supports any odd/even level pair)
+            0x27 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                if self.session == 0x01 {
+                    return Some(vec![0x7F, sid, 0x7F]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                if sub == 0 {
+                    return Some(vec![0x7F, sid, 0x12]);
+                }
+                if sub % 2 == 1 {
+                    let mut r = vec![0x67, sub];
+                    if self.unlocked {
+                        r.extend_from_slice(&[0, 0, 0, 0]);
+                    } else {
+                        r.extend_from_slice(&self.last_seed);
+                    }
+                    if suppress { None } else { Some(r) }
+                } else {
+                    let expected = compute_security_key(
+                        &self.last_seed,
+                        SecurityAlgo::XorMask,
+                        self.key_mask,
+                    );
+                    if req.len() >= 2 + expected.len()
+                        && &req[2..2 + expected.len()] == expected.as_slice()
+                    {
+                        self.unlocked = true;
+                        if suppress { None } else { Some(vec![0x67, sub]) }
+                    } else {
+                        Some(vec![0x7F, sid, 0x35])
+                    }
+                }
+            }
+            // 0x28 CommunicationControl
+            0x28 => {
+                if req.len() < 3 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                if sub > 0x05 {
+                    return Some(vec![0x7F, sid, 0x12]);
+                }
+                self.comm_control = sub;
+                if suppress { None } else { Some(vec![0x68, sub]) }
+            }
+            // 0x29 Authentication (ISO 14229-1:2020)
+            0x29 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                let resp = match sub {
+                    0x00 => {
+                        self.authenticated = false;
+                        vec![0x69, 0x00, 0x10] // DeAuthenticationSuccessful
+                    }
+                    0x01 | 0x02 => {
+                        vec![
+                            0x69, sub, 0x11, 0x00, 0x04, 0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00,
+                        ]
+                    }
+                    0x03 | 0x06 | 0x07 => {
+                        self.authenticated = true;
+                        vec![0x69, sub, 0x12, 0x00, 0x00] // OwnershipVerified_AuthenticationComplete
+                    }
+                    0x04 => vec![0x69, 0x04, 0x13], // CertificateVerified
+                    0x05 => {
+                        // challengeServer = 4B
+                        vec![0x69, 0x05, 0x00, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF]
+                    }
+                    0x08 => vec![0x69, 0x08, 0x02], // APCE
+                    _ => return Some(vec![0x7F, sid, 0x12]),
+                };
+                if suppress { None } else { Some(resp) }
+            }
+            // 0x2A ReadDataByPeriodicIdentifier
+            0x2A => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                if !matches!(req[1], 0x01..=0x04) {
+                    return Some(vec![0x7F, sid, 0x31]);
+                }
+                Some(vec![0x6A])
+            }
+            // 0x2C DynamicallyDefineDataIdentifier
+            0x2C => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                let resp = match sub {
+                    0x01 => {
+                        if req.len() < 8 {
+                            return Some(vec![0x7F, sid, 0x13]);
+                        }
+                        let target = u16::from_be_bytes([req[2], req[3]]);
+                        let src_did = u16::from_be_bytes([req[4], req[5]]);
+                        let pos = (req[6] as usize).saturating_sub(1);
+                        let sz = req[7] as usize;
+                        let mut val = Vec::new();
+                        if let Some(src) = self.dids.get(&src_did) {
+                            let end = (pos + sz).min(src.len());
+                            if pos < end {
+                                val.extend_from_slice(&src[pos..end]);
+                            }
+                        }
+                        if val.is_empty() {
+                            val.resize(sz.clamp(1, 32), 0xAA);
+                        }
+                        self.dynamic_dids.insert(target, val);
+                        vec![0x6C, 0x01, req[2], req[3]]
+                    }
+                    0x02 => {
+                        if req.len() < 6 {
+                            return Some(vec![0x7F, sid, 0x13]);
+                        }
+                        let target = u16::from_be_bytes([req[2], req[3]]);
+                        match Self::parse_alfid_addr_len(req, 4) {
+                            Ok((addr, size, _)) => {
+                                let end = addr.saturating_add(size).min(self.memory.len());
+                                let data = if addr < end {
+                                    self.memory[addr..end].to_vec()
+                                } else {
+                                    vec![0x00; size.clamp(1, 32)]
+                                };
+                                self.dynamic_dids.insert(target, data);
+                                vec![0x6C, 0x02, req[2], req[3]]
+                            }
+                            Err(nrc) => return Some(vec![0x7F, sid, nrc]),
+                        }
+                    }
+                    0x03 => {
+                        if req.len() >= 4 {
+                            let target = u16::from_be_bytes([req[2], req[3]]);
+                            self.dynamic_dids.remove(&target);
+                            vec![0x6C, 0x03, req[2], req[3]]
+                        } else {
+                            self.dynamic_dids.clear();
+                            vec![0x6C, 0x03]
+                        }
+                    }
+                    _ => return Some(vec![0x7F, sid, 0x12]),
+                };
+                if suppress { None } else { Some(resp) }
+            }
+            // 0x2E WriteDataByIdentifier
             0x2E => {
                 if req.len() < 4 {
                     return Some(vec![0x7F, sid, 0x13]);
@@ -1104,63 +1872,251 @@ impl VirtualUdsEcu {
                 self.dids.insert(did, req[3..].to_vec());
                 Some(vec![0x6E, req[1], req[2]])
             }
-            0x19 => {
-                if req.len() < 2 {
+            // 0x2F InputOutputControlByIdentifier
+            0x2F => {
+                if req.len() < 4 {
                     return Some(vec![0x7F, sid, 0x13]);
                 }
-                match req[1] {
-                    0x02 | 0x0A => {
-                        let mask = req.get(2).copied().unwrap_or(0xFF);
-                        let mut r = vec![0x59, req[1], 0xFF];
-                        for dtc in &self.dtcs {
-                            if (dtc[3] & mask) != 0 || req[1] == 0x0A {
-                                r.extend_from_slice(dtc);
-                            }
-                        }
-                        Some(r)
+                let did = u16::from_be_bytes([req[1], req[2]]);
+                let ctrl = req[3];
+                if ctrl > 0x03 {
+                    return Some(vec![0x7F, sid, 0x31]);
+                }
+                let state = match ctrl {
+                    0x00 => {
+                        self.io_states.remove(&did);
+                        vec![0x00]
                     }
                     0x01 => {
-                        let cnt = self.dtcs.len() as u16;
-                        Some(vec![0x59, 0x01, 0xFF, 0x01, (cnt >> 8) as u8, cnt as u8])
+                        self.io_states.insert(did, vec![0x00]);
+                        vec![0x00]
                     }
-                    _ => Some(vec![0x7F, sid, 0x12]),
-                }
-            }
-            0x14 => {
-                self.dtcs.clear();
-                Some(vec![0x54])
-            }
-            0x27 => {
-                if req.len() < 2 {
-                    return Some(vec![0x7F, sid, 0x13]);
-                }
-                if self.session == 0x01 {
-                    return Some(vec![0x7F, sid, 0x7F]);
-                }
-                let sub = req[1];
-                if sub % 2 == 1 {
-                    let mut r = vec![0x67, sub];
-                    if self.unlocked {
-                        r.extend_from_slice(&[0, 0, 0, 0]);
-                    } else {
-                        r.extend_from_slice(&self.last_seed);
+                    0x02 => self.io_states.get(&did).cloned().unwrap_or_else(|| vec![0x01]),
+                    0x03 => {
+                        let st = if req.len() > 4 {
+                            req[4..].to_vec()
+                        } else {
+                            vec![0x01]
+                        };
+                        self.io_states.insert(did, st.clone());
+                        st
                     }
-                    Some(r)
-                } else {
-                    let expected = compute_security_key(&self.last_seed, SecurityAlgo::XorMask, self.key_mask);
-                    if req.len() >= 2 + expected.len() && &req[2..2 + expected.len()] == expected.as_slice() {
-                        self.unlocked = true;
-                        Some(vec![0x67, sub])
-                    } else {
-                        Some(vec![0x7F, sid, 0x35])
-                    }
-                }
+                    _ => vec![0x00],
+                };
+                let mut r = vec![0x6F, req[1], req[2], ctrl];
+                r.extend_from_slice(&state);
+                Some(r)
             }
+            // 0x31 RoutineControl
             0x31 => {
                 if req.len() < 4 {
                     return Some(vec![0x7F, sid, 0x13]);
                 }
-                Some(vec![0x71, req[1], req[2], req[3], 0x00])
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                if !matches!(sub, 0x01..=0x03) {
+                    return Some(vec![0x7F, sid, 0x12]);
+                }
+                if suppress {
+                    None
+                } else {
+                    Some(vec![0x71, sub, req[2], req[3], 0x00])
+                }
+            }
+            // 0x34 RequestDownload
+            0x34 => {
+                if req.len() < 5 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                match Self::parse_alfid_addr_len(req, 2) {
+                    Ok((_, _, _)) => {
+                        self.transfer_active = Some(0x34);
+                        self.transfer_bsc = 1;
+                        self.transfer_buf.clear();
+                        // lengthFormatIdentifier=0x20 (2 bytes), maxNumberOfBlockLength=0x0402 (1026B)
+                        Some(vec![0x74, 0x20, 0x04, 0x02])
+                    }
+                    Err(nrc) => Some(vec![0x7F, sid, nrc]),
+                }
+            }
+            // 0x35 RequestUpload
+            0x35 => {
+                if req.len() < 5 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                match Self::parse_alfid_addr_len(req, 2) {
+                    Ok((_, _, _)) => {
+                        self.transfer_active = Some(0x35);
+                        self.transfer_bsc = 1;
+                        Some(vec![0x75, 0x20, 0x04, 0x02])
+                    }
+                    Err(nrc) => Some(vec![0x7F, sid, nrc]),
+                }
+            }
+            // 0x36 TransferData
+            0x36 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let Some(mode) = self.transfer_active else {
+                    return Some(vec![0x7F, sid, 0x24]); // requestSequenceError
+                };
+                let bsc = req[1];
+                if bsc != self.transfer_bsc {
+                    return Some(vec![0x7F, sid, 0x73]); // wrongBlockSequenceCounter
+                }
+                self.transfer_bsc = self.transfer_bsc.wrapping_add(1);
+                if mode == 0x35 {
+                    // Upload: return simulated 16B block
+                    let mut r = vec![0x76, bsc];
+                    r.extend_from_slice(&self.memory[0..16]);
+                    Some(r)
+                } else {
+                    self.transfer_buf.extend_from_slice(&req[2..]);
+                    Some(vec![0x76, bsc])
+                }
+            }
+            // 0x37 RequestTransferExit
+            0x37 => {
+                if self.transfer_active.is_none() {
+                    return Some(vec![0x7F, sid, 0x24]);
+                }
+                self.transfer_active = None;
+                Some(vec![0x77, 0x00])
+            }
+            // 0x38 RequestFileTransfer
+            0x38 => {
+                if req.len() < 4 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let mode = req[1];
+                if !matches!(mode, 0x01..=0x06) {
+                    return Some(vec![0x7F, sid, 0x31]);
+                }
+                match mode {
+                    0x02 => Some(vec![0x78, 0x02]), // DeleteFile
+                    0x01 | 0x03 | 0x06 => {
+                        self.transfer_active = Some(0x38);
+                        self.transfer_bsc = 1;
+                        // mode, lfi=0x02 (2B maxBlockLen), maxBlockLen=0x0402, dfi=0x00
+                        Some(vec![0x78, mode, 0x02, 0x04, 0x02, 0x00])
+                    }
+                    0x04 | 0x05 => {
+                        self.transfer_active = Some(0x35);
+                        self.transfer_bsc = 1;
+                        // mode, lfi=0x02, maxBlockLen=0x0402, dfi=0x00, fileSizeLen=0x02, uncomp=0x0040, comp=0x0040
+                        Some(vec![
+                            0x78, mode, 0x02, 0x04, 0x02, 0x00, 0x02, 0x00, 0x40, 0x00, 0x40,
+                        ])
+                    }
+                    _ => Some(vec![0x7F, sid, 0x31]),
+                }
+            }
+            // 0x3D WriteMemoryByAddress
+            0x3D => match Self::parse_alfid_addr_len(req, 1) {
+                Ok((addr, size, data_start)) => {
+                    if size == 0
+                        || addr.saturating_add(size) > self.memory.len()
+                        || req.len() < data_start + size
+                    {
+                        return Some(vec![0x7F, sid, 0x13]);
+                    }
+                    self.memory[addr..addr + size].copy_from_slice(&req[data_start..data_start + size]);
+                    let mut r = vec![0x7D];
+                    r.extend_from_slice(&req[1..data_start]);
+                    Some(r)
+                }
+                Err(nrc) => Some(vec![0x7F, sid, nrc]),
+            },
+            // 0x3E TesterPresent
+            0x3E => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                if suppress { None } else { Some(vec![0x7E, req[1] & 0x7F]) }
+            }
+            // 0x83 AccessTimingParameter
+            0x83 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                let resp = match sub {
+                    0x01 | 0x03 => {
+                        let p2 = self.timing_p2.to_be_bytes();
+                        let p2s = self.timing_p2_star_10ms.to_be_bytes();
+                        vec![0xC3, sub, p2[0], p2[1], p2s[0], p2s[1]]
+                    }
+                    0x02 => {
+                        self.timing_p2 = 50;
+                        self.timing_p2_star_10ms = 500;
+                        vec![0xC3, 0x02]
+                    }
+                    0x04 => {
+                        if req.len() >= 6 {
+                            self.timing_p2 = u16::from_be_bytes([req[2], req[3]]);
+                            self.timing_p2_star_10ms = u16::from_be_bytes([req[4], req[5]]);
+                        }
+                        vec![0xC3, 0x04]
+                    }
+                    _ => return Some(vec![0x7F, sid, 0x12]),
+                };
+                if suppress { None } else { Some(resp) }
+            }
+            // 0x84 SecuredDataTransmission
+            0x84 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let mut r = vec![0xC4];
+                r.extend_from_slice(&req[1..]);
+                Some(r)
+            }
+            // 0x85 ControlDTCSetting
+            0x85 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                if !matches!(sub, 0x01 | 0x02) {
+                    return Some(vec![0x7F, sid, 0x12]);
+                }
+                self.dtc_setting_on = sub == 0x01;
+                if suppress { None } else { Some(vec![0xC5, sub]) }
+            }
+            // 0x86 ResponseOnEvent
+            0x86 => {
+                if req.len() < 3 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                let win = req[2];
+                match sub & 0x3F {
+                    0x00 | 0x06 => self.roe_events = 0,
+                    0x01..=0x03 | 0x07 => self.roe_events = self.roe_events.saturating_add(1),
+                    _ => {}
+                }
+                if suppress {
+                    None
+                } else {
+                    Some(vec![0xC6, sub, self.roe_events, win])
+                }
+            }
+            // 0x87 LinkControl
+            0x87 => {
+                if req.len() < 2 {
+                    return Some(vec![0x7F, sid, 0x13]);
+                }
+                let suppress = (req[1] & 0x80) != 0;
+                let sub = req[1] & 0x7F;
+                if !matches!(sub, 0x01..=0x03) {
+                    return Some(vec![0x7F, sid, 0x12]);
+                }
+                if suppress { None } else { Some(vec![0xC7, sub]) }
             }
             _ => Some(vec![0x7F, sid, 0x11]),
         }
@@ -1287,5 +2243,96 @@ mod tests {
         });
         assert!(res.ok && res.is_positive);
         assert_eq!(res.resp_data, vec![0x71, 0x01, 0xFF, 0x00]);
+    }
+
+    #[test]
+    fn all_27_iso14229_services_roundtrip_via_virtual_ecu() {
+        let mut ecu = VirtualUdsEcu::default();
+        let cfg = IsoTpConfig {
+            is_fd: true,
+            is_brs: true,
+            tx_dl: 64,
+            ..Default::default()
+        };
+        ecu.configure(&cfg, true);
+
+        let mut run = |payload: &[u8]| -> UdsExchangeResultDto {
+            let (tx, rx) = mpsc::channel();
+            exchange_uds(&cfg, payload, &rx, |f| {
+                for r in ecu.on_tx_frame(&f) {
+                    let _ = tx.send(r);
+                }
+                Ok(())
+            })
+        };
+
+        // 0x10 DiagnosticSessionControl -> Extended
+        assert!(run(&[0x10, 0x03]).is_positive);
+        // 0x27 SecurityAccess (level 0x03/0x04)
+        let seed_r = run(&[0x27, 0x03]);
+        assert!(seed_r.is_positive);
+        let key = compute_security_key(&seed_r.resp_data[2..], SecurityAlgo::XorMask, 0xA55A_C33C);
+        let mut key_req = vec![0x27, 0x04];
+        key_req.extend_from_slice(&key);
+        assert!(run(&key_req).is_positive);
+
+        // 0x28 CommunicationControl, 0x29 Authentication, 0x3E TesterPresent,
+        // 0x83 AccessTimingParameter, 0x84 SecuredDataTransmission, 0x85 ControlDTCSetting,
+        // 0x86 ResponseOnEvent, 0x87 LinkControl
+        assert!(run(&[0x28, 0x03, 0x01]).is_positive);
+        assert!(run(&[0x29, 0x08]).is_positive);
+        assert!(run(&[0x3E, 0x00]).is_positive);
+        assert!(run(&[0x83, 0x03]).is_positive);
+        assert!(run(&[0x84, 0x01, 0x02, 0x03]).is_positive);
+        assert!(run(&[0x85, 0x02]).is_positive);
+        assert!(run(&[0x86, 0x01, 0x02, 0x08, 0x19, 0x02, 0xFF]).is_positive);
+        assert!(run(&[0x87, 0x01, 0x12]).is_positive);
+
+        // 0x22 multi-DID, 0x24 Scaling, 0x2A Periodic, 0x2C DynamicDID + 0x22 read back,
+        // 0x2E WriteDID, 0x3D WriteMemory + 0x23 ReadMemory roundtrip
+        assert!(run(&[0x22, 0xF1, 0x90, 0xF1, 0x87]).is_positive);
+        assert!(run(&[0x24, 0xF2, 0x01]).is_positive);
+        assert!(run(&[0x2A, 0x01, 0x01]).is_positive);
+        assert!(run(&[0x2C, 0x01, 0xF3, 0x01, 0xF1, 0x8A, 0x01, 0x04]).is_positive);
+        assert_eq!(run(&[0x22, 0xF3, 0x01]).ascii_preview.as_deref(), Some("ZQWL"));
+        assert!(run(&[0x2E, 0x12, 0x34, 0xDE, 0xAD]).is_positive);
+        assert!(run(&[0x3D, 0x12, 0x00, 0x10, 0x04, 0xAA, 0xBB, 0xCC, 0xDD]).is_positive);
+        let mem_r = run(&[0x23, 0x12, 0x00, 0x10, 0x04]);
+        assert_eq!(&mem_r.resp_data[1..], &[0xAA, 0xBB, 0xCC, 0xDD]);
+
+        // 0x19 multiple sub-functions + 0x14 ClearDTC
+        assert!(run(&[0x19, 0x01, 0xFF]).is_positive);
+        assert_eq!(run(&[0x19, 0x02, 0xFF]).dtcs.len(), 3);
+        assert_eq!(run(&[0x19, 0x03]).dtcs.len(), 3);
+        assert!(run(&[0x19, 0x04, 0x01, 0x18, 0x00, 0xFF]).is_positive);
+        assert!(run(&[0x19, 0x06, 0x01, 0x18, 0x00, 0xFF]).is_positive);
+        assert_eq!(run(&[0x19, 0x08, 0xFF, 0xFF]).dtcs.len(), 3);
+        assert_eq!(run(&[0x19, 0x14]).dtcs.len(), 3);
+        assert!(run(&[0x14, 0xFF, 0xFF, 0xFF]).is_positive);
+        assert_eq!(run(&[0x19, 0x02, 0xFF]).dtcs.len(), 0);
+
+        // 0x2F IOControl, 0x31 RoutineControl
+        assert!(run(&[0x2F, 0x01, 0x02, 0x03, 0xFF]).is_positive);
+        assert!(run(&[0x31, 0x01, 0xFF, 0x00]).is_positive);
+
+        // 0x34 RequestDownload -> 0x36 TransferData -> 0x37 RequestTransferExit
+        let dl = run(&[0x34, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]);
+        assert!(dl.is_positive && dl.summary.contains("1026"));
+        assert!(run(&[0x36, 0x01, 0x01, 0x02, 0x03, 0x04]).is_positive);
+        assert!(run(&[0x37]).is_positive);
+
+        // 0x35 RequestUpload -> 0x36 -> 0x37
+        assert!(run(&[0x35, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]).is_positive);
+        assert!(run(&[0x36, 0x01]).is_positive);
+        assert!(run(&[0x37]).is_positive);
+
+        // 0x38 RequestFileTransfer (AddFile "/app.bin")
+        let mut f_req = vec![0x38, 0x01, 0x00, 0x08];
+        f_req.extend_from_slice(b"/app.bin");
+        f_req.extend_from_slice(&[0x00, 0x02, 0x01, 0x00, 0x01, 0x00]);
+        assert!(run(&f_req).is_positive);
+
+        // 0x11 ECUReset (at end since it resets session)
+        assert!(run(&[0x11, 0x01]).is_positive);
     }
 }
