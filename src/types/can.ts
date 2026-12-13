@@ -128,6 +128,8 @@ export interface SessionStatusDto {
   portName: string | null;
   deviceInfo: DeviceInfo | null;
   hwSerial: string | null;
+  channelCount: number;
+  supportsFd: boolean;
   channelConfigs: CanChannelConfig[];
   channels: ChannelLiveStatus[];
   totalStored: number;

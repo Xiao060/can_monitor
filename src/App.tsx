@@ -1031,7 +1031,7 @@ function WorkbenchShell() {
               : "未连接"}
         </span>
 
-        {status?.channels.map((c) => (
+        {status?.channels.slice(0, status.channelCount ?? 2).map((c) => (
           <span
             key={c.channel}
             className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-100 px-2 py-0.5 dark:border-slate-700 dark:bg-[#141923]"
@@ -1046,7 +1046,11 @@ function WorkbenchShell() {
               CAN{c.channel}
             </span>
             <span className={c.enabled ? "font-medium text-emerald-700 dark:text-emerald-300" : "text-slate-500 dark:text-slate-400"}>
-              {c.enabled ? `${c.arbKbps}k/${c.dataKbps}k` : "OFF"}
+              {c.enabled
+                ? status.supportsFd
+                  ? `${c.arbKbps}k/${c.dataKbps}k`
+                  : `${c.arbKbps}k`
+                : "OFF"}
             </span>
             {c.enabled && (
               <>

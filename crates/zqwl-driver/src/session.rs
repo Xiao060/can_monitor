@@ -17,8 +17,15 @@ use zqwl_core::{
 use zqwl_dbc::DbcManager;
 use zqwl_log::{LogFormat, RecorderStatusDto, StreamRecorder};
 
+use crate::pcan_win::{PCAN_PREFIX, PcanChannel, PcanDeviceInfo, scan_pcan_devices};
 use crate::plotting::PlotStore;
 use crate::proto_hub::ProtoHub;
+#[cfg(target_os = "linux")]
+use crate::socketcan::{
+    SocketCanEvent, SocketCanSocket, bring_up_socketcan_interface, inspect_socketcan_device,
+    query_iface_bitrate_and_up,
+};
+use crate::socketcan::{SOCKETCAN_PREFIX, SocketCanDeviceInfo, scan_socketcan_devices};
 use crate::{DriverError, WireEvent, ZqwlPort, scan_zqwl_devices};
 
 pub const MOCK_PORT_ID: &str = "mock://virtual-200u";
@@ -82,6 +89,8 @@ pub struct SessionStatusDto {
     pub port_name: Option<String>,
     pub device_info: Option<DeviceInfo>,
     pub hw_serial: Option<String>,
+    pub channel_count: u8,
+    pub supports_fd: bool,
     pub channel_configs: Vec<CanChannelConfig>,
     pub channels: Vec<ChannelLiveStatus>,
     pub total_stored: usize,
@@ -393,6 +402,8 @@ enum TxCmd {
 
 enum ConnectedBackend {
     Real(ZqwlPort),
+    SocketCan(SocketCanDeviceInfo),
+    Pcan(PcanDeviceInfo),
     Mock,
 }
 
@@ -421,6 +432,8 @@ struct SessionMeta {
     port_name: Option<String>,
     device_info: Option<DeviceInfo>,
     hw_serial: Option<String>,
+    channel_count: u8,
+    supports_fd: bool,
     channel_configs: [CanChannelConfig; 2],
 }
 
@@ -447,6 +460,8 @@ impl SessionReader {
             port_name: meta.port_name.clone(),
             device_info: meta.device_info.clone(),
             hw_serial: meta.hw_serial.clone(),
+            channel_count: meta.channel_count,
+            supports_fd: meta.supports_fd,
             channel_configs: meta.channel_configs.to_vec(),
             channels: st.channels.to_vec(),
             total_stored: store.len(),
@@ -544,6 +559,8 @@ pub struct CanSession {
     port_name: Option<String>,
     device_info: Option<DeviceInfo>,
     hw_serial: Option<String>,
+    channel_count: u8,
+    supports_fd: bool,
     channel_configs: [CanChannelConfig; 2],
     hw_filters: [Vec<HardwareFilter>; 2],
     workers: Option<RunningWorkers>,
@@ -577,12 +594,16 @@ impl CanSession {
                 port_name: None,
                 device_info: None,
                 hw_serial: None,
+                channel_count: 2,
+                supports_fd: true,
                 channel_configs: default_cfgs,
             })),
             backend: None,
             port_name: None,
             device_info: None,
             hw_serial: None,
+            channel_count: 2,
+            supports_fd: true,
             channel_configs: default_cfgs,
             hw_filters: [default_hw_filters(0), default_hw_filters(1)],
             workers: None,
@@ -608,6 +629,8 @@ impl CanSession {
         m.port_name = self.port_name.clone();
         m.device_info = self.device_info.clone();
         m.hw_serial = self.hw_serial.clone();
+        m.channel_count = self.channel_count;
+        m.supports_fd = self.supports_fd;
         m.channel_configs = self.channel_configs;
     }
 
@@ -616,7 +639,7 @@ impl CanSession {
         if let Ok(real) = scan_zqwl_devices() {
             for d in real {
                 out.push(DeviceEntry {
-                    label: format!("{} ({})", d.kind.label(), d.port_name),
+                    label: format!("ZQWL {} ({})", d.kind.label(), d.port_name),
                     port_name: d.port_name,
                     vid: d.vid,
                     pid: d.pid,
@@ -627,6 +650,32 @@ impl CanSession {
                     is_mock: false,
                 });
             }
+        }
+        for sc in scan_socketcan_devices() {
+            out.push(DeviceEntry {
+                port_name: sc.port_name,
+                label: sc.label,
+                vid: sc.vid,
+                pid: sc.pid,
+                kind: sc.kind,
+                channel_count: 1,
+                supports_fd: sc.supports_fd,
+                usb_serial: sc.serial,
+                is_mock: false,
+            });
+        }
+        for pc in scan_pcan_devices() {
+            out.push(DeviceEntry {
+                port_name: pc.port_name,
+                label: pc.label,
+                vid: pc.vid,
+                pid: pc.pid,
+                kind: pc.kind,
+                channel_count: 1,
+                supports_fd: pc.supports_fd,
+                usb_serial: None,
+                is_mock: false,
+            });
         }
         out.push(DeviceEntry {
             port_name: MOCK_PORT_ID.into(),
@@ -654,11 +703,103 @@ impl CanSession {
                 firmware: "V2.3-SIM".into(),
             });
             self.hw_serial = Some("AA BB CC DD 00 00 02 00".into());
+            self.channel_count = 2;
+            self.supports_fd = true;
             let mut st = self.stats.lock().unwrap();
             *st = LiveStats::new(self.session_start);
             st.connected = true;
             drop(st);
             self.sync_meta();
+            return Ok(self.status());
+        }
+
+        if let Some(iface) = port_name.strip_prefix(SOCKETCAN_PREFIX) {
+            #[cfg(target_os = "linux")]
+            {
+                let info = inspect_socketcan_device(iface).ok_or_else(|| {
+                    format!(
+                        "未找到 Linux SocketCAN 接口 '{iface}'（请确认 PEAK/SocketCAN 分析仪已插入）"
+                    )
+                })?;
+                let (_is_up, cur_arb_bps, cur_data_bps) = query_iface_bitrate_and_up(iface);
+                if let Some(bps) = cur_arb_bps
+                    && let Some(preset) = ArbBaud::from_kbps(bps / 1000)
+                {
+                    self.channel_configs[0].use_custom_baud = false;
+                    self.channel_configs[0].arb_baud = preset;
+                }
+                if let Some(dbps) = cur_data_bps
+                    && let Some(preset) = DataBaud::from_kbps(dbps / 1000)
+                {
+                    self.channel_configs[0].data_baud = preset;
+                }
+                self.device_info = Some(DeviceInfo {
+                    model: info.model.clone(),
+                    firmware: format!("Linux {} ({})", info.driver, info.iface),
+                });
+                self.hw_serial = info.serial.clone().or_else(|| {
+                    if info.vid != 0 {
+                        Some(format!("USB {:04X}:{:04X}", info.vid, info.pid))
+                    } else {
+                        Some(info.iface.clone())
+                    }
+                });
+                self.channel_count = 1;
+                self.supports_fd = info.supports_fd;
+                self.port_name = Some(port_name.into());
+                self.backend = Some(ConnectedBackend::SocketCan(info));
+                self.sync_meta();
+
+                let mut st = self.stats.lock().unwrap();
+                *st = LiveStats::new(self.session_start);
+                st.connected = true;
+                st.channels[0].arb_kbps = self.channel_configs[0].effective_arb_kbps();
+                st.channels[0].data_kbps = self.channel_configs[0].effective_data_kbps();
+                drop(st);
+                return Ok(self.status());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = iface;
+                return Err("socketcan:// 后端仅支持 Linux 平台".into());
+            }
+        }
+
+        if port_name.starts_with(PCAN_PREFIX) {
+            let info = scan_pcan_devices()
+                .into_iter()
+                .find(|d| d.port_name.eq_ignore_ascii_case(port_name))
+                .unwrap_or(PcanDeviceInfo {
+                    channel_id: 0x51,
+                    port_name: port_name.to_string(),
+                    label: format!("PEAK PCAN-USB ({port_name})"),
+                    model: format!("PEAK PCAN-USB ({port_name})"),
+                    vid: 0x0C72,
+                    pid: 0x000C,
+                    kind: DeviceKind::Can1Ch,
+                    supports_fd: false,
+                });
+            // Probe open at default 500k and close immediately to confirm driver/hardware availability.
+            let _probe = PcanChannel::open(&info.port_name, self.channel_configs[0].effective_arb_kbps())?;
+            drop(_probe);
+
+            self.device_info = Some(DeviceInfo {
+                model: info.model.clone(),
+                firmware: "PCAN-Basic DLL".into(),
+            });
+            self.hw_serial = Some(format!("USB {:04X}:{:04X}", info.vid, info.pid));
+            self.channel_count = 1;
+            self.supports_fd = info.supports_fd;
+            self.port_name = Some(info.port_name.clone());
+            self.backend = Some(ConnectedBackend::Pcan(info));
+            self.sync_meta();
+
+            let mut st = self.stats.lock().unwrap();
+            *st = LiveStats::new(self.session_start);
+            st.connected = true;
+            st.channels[0].arb_kbps = self.channel_configs[0].effective_arb_kbps();
+            st.channels[0].data_kbps = self.channel_configs[0].effective_data_kbps();
+            drop(st);
             return Ok(self.status());
         }
 
@@ -683,6 +824,8 @@ impl CanSession {
                 .collect::<Vec<_>>()
                 .join(" "),
         );
+        self.channel_count = 2;
+        self.supports_fd = true;
         self.port_name = Some(port_name.into());
         self.backend = Some(ConnectedBackend::Real(port));
         self.sync_meta();
@@ -746,11 +889,13 @@ impl CanSession {
                     filters,
                 })
             }
-            Some(ConnectedBackend::Mock) => Ok(HwFilterConfigDto {
-                channel,
-                master_enable: self.channel_configs[channel as usize].filter_master_enable,
-                filters: self.hw_filters[channel as usize].clone(),
-            }),
+            Some(ConnectedBackend::Mock | ConnectedBackend::SocketCan(_) | ConnectedBackend::Pcan(_)) => {
+                Ok(HwFilterConfigDto {
+                    channel,
+                    master_enable: self.channel_configs[channel as usize].filter_master_enable,
+                    filters: self.hw_filters[channel as usize].clone(),
+                })
+            }
             None => Err("device is not connected".into()),
         }
     }
@@ -812,11 +957,13 @@ impl CanSession {
                     filters: normalized,
                 })
             }
-            Some(ConnectedBackend::Mock) => Ok(HwFilterConfigDto {
-                channel: ch,
-                master_enable: effective_master,
-                filters: normalized,
-            }),
+            Some(ConnectedBackend::Mock | ConnectedBackend::SocketCan(_) | ConnectedBackend::Pcan(_)) => {
+                Ok(HwFilterConfigDto {
+                    channel: ch,
+                    master_enable: effective_master,
+                    filters: normalized,
+                })
+            }
             None => Err("device is not connected".into()),
         }
     }
@@ -914,6 +1061,113 @@ impl CanSession {
                     tested_kbps: tested,
                 })
             }
+            Some(ConnectedBackend::SocketCan(info)) => {
+                #[cfg(target_os = "linux")]
+                {
+                    if channel != 0 {
+                        return Err("SocketCAN 单通道接口仅支持 CAN0".into());
+                    }
+                    let iface = info.iface.clone();
+                    let is_virtual = info.is_virtual;
+                    let supports_fd = info.supports_fd;
+                    for baud in candidates {
+                        tested.push(baud.kbps());
+                        let data_bps = if supports_fd { Some(2_000_000) } else { None };
+                        bring_up_socketcan_interface(&iface, baud.kbps() * 1000, data_bps, is_virtual)?;
+                        let sock = SocketCanSocket::open(&iface, supports_fd, &[])?;
+                        let deadline = Instant::now() + Duration::from_millis(step_ms);
+                        let mut rx_frames = 0u32;
+                        let mut had_error = false;
+                        while Instant::now() < deadline {
+                            match sock.poll_read(25, 0, 0) {
+                                Ok(Some(SocketCanEvent::Frame(_))) => {
+                                    rx_frames += 1;
+                                    if rx_frames >= 2 && !had_error {
+                                        break;
+                                    }
+                                }
+                                Ok(Some(SocketCanEvent::BusError { bus_state, .. }))
+                                    if bus_state != BusState::Normal =>
+                                {
+                                    had_error = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if rx_frames > 0 && !had_error {
+                            self.channel_configs[0].use_custom_baud = false;
+                            self.channel_configs[0].arb_baud = baud;
+                            return Ok(BaudDetectResult {
+                                channel: 0,
+                                found: true,
+                                arb_baud: Some(baud),
+                                arb_kbps: Some(baud.kbps()),
+                                rx_frames,
+                                tested_kbps: tested,
+                            });
+                        }
+                    }
+                    Ok(BaudDetectResult {
+                        channel: 0,
+                        found: false,
+                        arb_baud: None,
+                        arb_kbps: None,
+                        rx_frames: 0,
+                        tested_kbps: tested,
+                    })
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = info;
+                    Err("socketcan:// 仅支持 Linux".into())
+                }
+            }
+            Some(ConnectedBackend::Pcan(info)) => {
+                if channel != 0 {
+                    return Err("PCAN 单通道设备仅支持 CAN0".into());
+                }
+                let port_name = info.port_name.clone();
+                for baud in candidates {
+                    tested.push(baud.kbps());
+                    let Ok(ch_handle) = PcanChannel::open(&port_name, baud.kbps()) else {
+                        continue;
+                    };
+                    let deadline = Instant::now() + Duration::from_millis(step_ms);
+                    let mut rx_frames = 0u32;
+                    while Instant::now() < deadline {
+                        if let Ok(Some(_)) = ch_handle.try_read(0) {
+                            rx_frames += 1;
+                            if rx_frames >= 2 {
+                                break;
+                            }
+                        } else {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    let ok_bus = ch_handle.bus_state() == BusState::Normal;
+                    drop(ch_handle);
+                    if rx_frames > 0 && ok_bus {
+                        self.channel_configs[0].use_custom_baud = false;
+                        self.channel_configs[0].arb_baud = baud;
+                        return Ok(BaudDetectResult {
+                            channel: 0,
+                            found: true,
+                            arb_baud: Some(baud),
+                            arb_kbps: Some(baud.kbps()),
+                            rx_frames,
+                            tested_kbps: tested,
+                        });
+                    }
+                }
+                Ok(BaudDetectResult {
+                    channel: 0,
+                    found: false,
+                    arb_baud: None,
+                    arb_kbps: None,
+                    rx_frames: 0,
+                    tested_kbps: tested,
+                })
+            }
             None => Err("device is not connected".into()),
         }
     }
@@ -936,9 +1190,17 @@ impl CanSession {
                 self.channel_configs[cfg.channel as usize] = next;
             }
         }
-        if !req.enabled[0] && !req.enabled[1] {
-            return Err("enable at least one CAN channel (CAN0 or CAN1)".into());
-        }
+        let eff_enabled = if self.channel_count == 1 {
+            if !req.enabled[0] {
+                return Err("单通道设备请启用 CAN0 通道".into());
+            }
+            [true, false]
+        } else {
+            if !req.enabled[0] && !req.enabled[1] {
+                return Err("enable at least one CAN channel (CAN0 or CAN1)".into());
+            }
+            req.enabled
+        };
 
         let configs = self.channel_configs;
         self.sync_meta();
@@ -963,7 +1225,7 @@ impl CanSession {
             st.win_tx = [0, 0];
             st.win_airtime_us = [0.0, 0.0];
             for ch in 0..2 {
-                st.channels[ch].enabled = req.enabled[ch];
+                st.channels[ch].enabled = eff_enabled[ch];
                 st.channels[ch].arb_kbps = configs[ch].effective_arb_kbps();
                 st.channels[ch].data_kbps = configs[ch].effective_data_kbps();
                 st.channels[ch].bus_state = BusState::Normal;
@@ -975,7 +1237,7 @@ impl CanSession {
         match self.backend.take() {
             Some(ConnectedBackend::Real(mut port)) => {
                 if let Err(e) =
-                    configure_real_port(&mut port, &configs, req.enabled, req.save_to_flash)
+                    configure_real_port(&mut port, &configs, eff_enabled, req.save_to_flash)
                 {
                     self.backend = Some(ConnectedBackend::Real(port));
                     self.stats.lock().unwrap().running = false;
@@ -1024,7 +1286,7 @@ impl CanSession {
                 let rec_tx = Arc::clone(&recorder);
                 let stats_tx = Arc::clone(&stats);
                 let tx_handle = thread::spawn(move || {
-                    run_real_tx(
+                    let port = run_hw_tx(
                         port,
                         tx_rx,
                         stop_tx,
@@ -1037,7 +1299,178 @@ impl CanSession {
                         configs,
                         initial_periodic,
                         started_at,
-                    )
+                    );
+                    Some(port)
+                });
+
+                self.workers = Some(RunningWorkers {
+                    stop_flag,
+                    tx_sender,
+                    rx_handle: Some(rx_handle),
+                    tx_handle: Some(tx_handle),
+                });
+            }
+            Some(ConnectedBackend::SocketCan(info)) => {
+                #[cfg(target_os = "linux")]
+                {
+                    let arb_bps = configs[0].effective_arb_kbps() * 1000;
+                    let data_bps = if info.supports_fd {
+                        Some(configs[0].effective_data_kbps() * 1000)
+                    } else {
+                        None
+                    };
+                    if let Err(e) =
+                        bring_up_socketcan_interface(&info.iface, arb_bps, data_bps, info.is_virtual)
+                    {
+                        self.backend = Some(ConnectedBackend::SocketCan(info));
+                        self.stats.lock().unwrap().running = false;
+                        return Err(e);
+                    }
+                    let active_filters: Vec<HardwareFilter> = if configs[0].filter_master_enable {
+                        self.hw_filters[0].clone()
+                    } else {
+                        Vec::new()
+                    };
+                    let sock = match SocketCanSocket::open(
+                        &info.iface,
+                        info.supports_fd,
+                        &active_filters,
+                    ) {
+                        Ok(s) => Arc::new(s),
+                        Err(e) => {
+                            self.backend = Some(ConnectedBackend::SocketCan(info));
+                            self.stats.lock().unwrap().running = false;
+                            return Err(e);
+                        }
+                    };
+                    self.backend = Some(ConnectedBackend::SocketCan(info));
+
+                    let sock_rx = Arc::clone(&sock);
+                    let stop_rx = Arc::clone(&stop_flag);
+                    let store_rx = Arc::clone(&store);
+                    let dbc_rx = Arc::clone(&dbc);
+                    let plot_rx = Arc::clone(&plot);
+                    let proto_rx = Arc::clone(&proto);
+                    let rec_rx = Arc::clone(&recorder);
+                    let stats_rx = Arc::clone(&stats);
+                    let trig_rx = Arc::clone(&triggers);
+                    let tx_for_triggers = tx_sender.clone();
+                    let rx_handle = thread::spawn(move || {
+                        run_socketcan_rx(
+                            sock_rx,
+                            stop_rx,
+                            store_rx,
+                            dbc_rx,
+                            plot_rx,
+                            proto_rx,
+                            rec_rx,
+                            stats_rx,
+                            trig_rx,
+                            tx_for_triggers,
+                            started_at,
+                        );
+                    });
+
+                    let stop_tx = Arc::clone(&stop_flag);
+                    let store_tx = Arc::clone(&store);
+                    let dbc_tx = Arc::clone(&dbc);
+                    let plot_tx = Arc::clone(&plot);
+                    let proto_tx = Arc::clone(&proto);
+                    let rec_tx = Arc::clone(&recorder);
+                    let stats_tx = Arc::clone(&stats);
+                    let tx_handle = thread::spawn(move || {
+                        let _ = run_hw_tx(
+                            sock,
+                            tx_rx,
+                            stop_tx,
+                            store_tx,
+                            dbc_tx,
+                            plot_tx,
+                            proto_tx,
+                            rec_tx,
+                            stats_tx,
+                            configs,
+                            initial_periodic,
+                            started_at,
+                        );
+                        None
+                    });
+
+                    self.workers = Some(RunningWorkers {
+                        stop_flag,
+                        tx_sender,
+                        rx_handle: Some(rx_handle),
+                        tx_handle: Some(tx_handle),
+                    });
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    self.backend = Some(ConnectedBackend::SocketCan(info));
+                    self.stats.lock().unwrap().running = false;
+                    return Err("socketcan:// 仅支持 Linux 平台".into());
+                }
+            }
+            Some(ConnectedBackend::Pcan(info)) => {
+                let pcan = match PcanChannel::open(&info.port_name, configs[0].effective_arb_kbps())
+                {
+                    Ok(c) => Arc::new(c),
+                    Err(e) => {
+                        self.backend = Some(ConnectedBackend::Pcan(info));
+                        self.stats.lock().unwrap().running = false;
+                        return Err(e);
+                    }
+                };
+                self.backend = Some(ConnectedBackend::Pcan(info));
+
+                let pcan_rx = Arc::clone(&pcan);
+                let stop_rx = Arc::clone(&stop_flag);
+                let store_rx = Arc::clone(&store);
+                let dbc_rx = Arc::clone(&dbc);
+                let plot_rx = Arc::clone(&plot);
+                let proto_rx = Arc::clone(&proto);
+                let rec_rx = Arc::clone(&recorder);
+                let stats_rx = Arc::clone(&stats);
+                let trig_rx = Arc::clone(&triggers);
+                let tx_for_triggers = tx_sender.clone();
+                let rx_handle = thread::spawn(move || {
+                    run_pcan_rx(
+                        pcan_rx,
+                        stop_rx,
+                        store_rx,
+                        dbc_rx,
+                        plot_rx,
+                        proto_rx,
+                        rec_rx,
+                        stats_rx,
+                        trig_rx,
+                        tx_for_triggers,
+                        started_at,
+                    );
+                });
+
+                let stop_tx = Arc::clone(&stop_flag);
+                let store_tx = Arc::clone(&store);
+                let dbc_tx = Arc::clone(&dbc);
+                let plot_tx = Arc::clone(&plot);
+                let proto_tx = Arc::clone(&proto);
+                let rec_tx = Arc::clone(&recorder);
+                let stats_tx = Arc::clone(&stats);
+                let tx_handle = thread::spawn(move || {
+                    let _ = run_hw_tx(
+                        pcan,
+                        tx_rx,
+                        stop_tx,
+                        store_tx,
+                        dbc_tx,
+                        plot_tx,
+                        proto_tx,
+                        rec_tx,
+                        stats_tx,
+                        configs,
+                        initial_periodic,
+                        started_at,
+                    );
+                    None
                 });
 
                 self.workers = Some(RunningWorkers {
@@ -1057,7 +1490,7 @@ impl CanSession {
                 let rec_rx = Arc::clone(&recorder);
                 let stats_rx = Arc::clone(&stats);
                 let mock_fps = Arc::clone(&self.mock_traffic_fps);
-                let enabled = req.enabled;
+                let enabled = eff_enabled;
                 let trig_gen = Arc::clone(&triggers);
                 let tx_for_triggers = tx_sender.clone();
                 let rx_handle = thread::spawn(move || {
@@ -1142,12 +1575,26 @@ impl CanSession {
         }
     }
 
+    fn validate_tx_capabilities(&self, frame: &CanFrame) -> Result<(), String> {
+        if self.channel_count == 1 && frame.channel != 0 {
+            return Err("当前设备为单通道分析仪，仅支持在 CAN0 上发送".into());
+        }
+        if !self.supports_fd && (frame.is_fd || frame.len > 8) {
+            return Err(format!(
+                "当前设备仅支持经典 CAN (≤8 字节)，无法发送 {}B CAN-FD 帧",
+                frame.len
+            ));
+        }
+        Ok(())
+    }
+
     pub fn send_frame(&self, req: SendFrameRequest) -> Result<(), String> {
         let workers = self
             .workers
             .as_ref()
             .ok_or_else(|| "channels are not running".to_string())?;
         let frame = req.to_can_frame()?;
+        self.validate_tx_capabilities(&frame)?;
         let count = req.count.clamp(1, 100_000);
         workers
             .tx_sender
@@ -1165,6 +1612,7 @@ impl CanSession {
             .workers
             .as_ref()
             .ok_or_else(|| "通道未启动，无法回放到物理总线".to_string())?;
+        self.validate_tx_capabilities(&frame)?;
         workers
             .tx_sender
             .send(TxCmd::SendBurst {
@@ -1240,6 +1688,8 @@ impl CanSession {
             port_name: self.port_name.clone(),
             device_info: self.device_info.clone(),
             hw_serial: self.hw_serial.clone(),
+            channel_count: self.channel_count,
+            supports_fd: self.supports_fd,
             channel_configs: self.channel_configs.to_vec(),
             channels: st.channels.to_vec(),
             total_stored: store.len(),
@@ -1450,9 +1900,135 @@ fn compile_periodic(tasks: Vec<PeriodicTxTask>, now: Instant) -> Vec<ScheduledPe
         .collect()
 }
 
+trait FrameSender {
+    fn send_one(&mut self, frame: &CanFrame) -> Result<(), String>;
+    fn flush_tx(&mut self) {}
+}
+
+impl FrameSender for ZqwlPort {
+    fn send_one(&mut self, frame: &CanFrame) -> Result<(), String> {
+        self.send_frame(frame).map_err(|e| e.to_string())
+    }
+
+    fn flush_tx(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl FrameSender for Arc<SocketCanSocket> {
+    fn send_one(&mut self, frame: &CanFrame) -> Result<(), String> {
+        SocketCanSocket::send_frame(self, frame)
+    }
+}
+
+impl FrameSender for Arc<PcanChannel> {
+    fn send_one(&mut self, frame: &CanFrame) -> Result<(), String> {
+        PcanChannel::send_frame(self, frame)
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
-fn run_real_tx(
-    mut port: ZqwlPort,
+fn run_socketcan_rx(
+    sock: Arc<SocketCanSocket>,
+    stop: Arc<AtomicBool>,
+    store: Arc<RwLock<FrameStore>>,
+    dbc: Arc<RwLock<DbcManager>>,
+    plot: Arc<RwLock<PlotStore>>,
+    proto: Arc<ProtoHub>,
+    recorder: Arc<Mutex<Option<StreamRecorder>>>,
+    stats: Arc<Mutex<LiveStats>>,
+    triggers: Arc<Mutex<Vec<TriggerRule>>>,
+    tx_sender: Sender<TxCmd>,
+    started_at: Instant,
+) {
+    while !stop.load(Ordering::Acquire) {
+        let ts = started_at.elapsed().as_micros() as u64;
+        match sock.poll_read(10, 0, ts) {
+            Ok(None) => {
+                stats.lock().unwrap().maybe_roll_window();
+            }
+            Ok(Some(SocketCanEvent::BusError { bus_state, tec, rec })) => {
+                let mut st = stats.lock().unwrap();
+                st.channels[0].bus_state = bus_state;
+                if let Some(t) = tec {
+                    st.channels[0].tec = t;
+                }
+                if let Some(r) = rec {
+                    st.channels[0].rec = r;
+                }
+                st.maybe_roll_window();
+            }
+            Ok(Some(SocketCanEvent::Frame(f))) => {
+                {
+                    let mut st = stats.lock().unwrap();
+                    st.record_frame(&f);
+                }
+                evaluate_triggers(&f, &triggers, &tx_sender);
+                fanout_frame(&f, &dbc, &plot, &proto, &recorder);
+                store.write().unwrap().push(f);
+            }
+            Err(e) => {
+                let mut st = stats.lock().unwrap();
+                st.connected = false;
+                st.running = false;
+                st.last_error = Some(e);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pcan_rx(
+    pcan: Arc<PcanChannel>,
+    stop: Arc<AtomicBool>,
+    store: Arc<RwLock<FrameStore>>,
+    dbc: Arc<RwLock<DbcManager>>,
+    plot: Arc<RwLock<PlotStore>>,
+    proto: Arc<ProtoHub>,
+    recorder: Arc<Mutex<Option<StreamRecorder>>>,
+    stats: Arc<Mutex<LiveStats>>,
+    triggers: Arc<Mutex<Vec<TriggerRule>>>,
+    tx_sender: Sender<TxCmd>,
+    started_at: Instant,
+) {
+    let mut last_status_check = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        let ts = started_at.elapsed().as_micros() as u64;
+        match pcan.try_read(ts) {
+            Ok(Some(f)) => {
+                stats.lock().unwrap().record_frame(&f);
+                evaluate_triggers(&f, &triggers, &tx_sender);
+                fanout_frame(&f, &dbc, &plot, &proto, &recorder);
+                store.write().unwrap().push(f);
+            }
+            Ok(None) => {
+                if last_status_check.elapsed() >= Duration::from_millis(500) {
+                    let mut st = stats.lock().unwrap();
+                    st.channels[0].bus_state = pcan.bus_state();
+                    st.maybe_roll_window();
+                    last_status_check = Instant::now();
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) => {
+                let mut st = stats.lock().unwrap();
+                st.connected = false;
+                st.running = false;
+                st.last_error = Some(e);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_hw_tx<S: FrameSender>(
+    mut sender: S,
     rx: Receiver<TxCmd>,
     stop: Arc<AtomicBool>,
     store: Arc<RwLock<FrameStore>>,
@@ -1464,7 +2040,7 @@ fn run_real_tx(
     configs: [CanChannelConfig; 2],
     initial_periodic: Vec<PeriodicTxTask>,
     started_at: Instant,
-) -> Option<ZqwlPort> {
+) -> S {
     let mut periodic = compile_periodic(initial_periodic, Instant::now());
     let mut delayed_replies: Vec<(Instant, CanFrame)> = Vec::new();
     let mut rng_state: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -1517,13 +2093,13 @@ fn run_real_tx(
                     mutate_payload(&mut frame, data_rule, seq, &mut rng_state);
                     frame.timestamp_us = started_at.elapsed().as_micros() as u64;
                     frame.direction = FrameDirection::Tx;
-                    if let Err(e) = port.send_frame(&frame) {
+                    if let Err(e) = sender.send_one(&frame) {
                         let mut st = stats.lock().unwrap();
                         st.connected = false;
                         st.running = false;
-                        st.last_error = Some(format!("USB 发送失败: {e}"));
+                        st.last_error = Some(format!("发送失败: {e}"));
                         stop.store(true, Ordering::Release);
-                        return Some(port);
+                        return sender;
                     }
                     {
                         stats.lock().unwrap().record_frame(&frame);
@@ -1531,7 +2107,7 @@ fn run_real_tx(
                         store.write().unwrap().push(frame);
                     }
                     if seq % 16 == 15 || seq + 1 == count {
-                        let _ = port.flush();
+                        sender.flush_tx();
                     }
                     if count > 1 && (interval_ms > 0 || seq >= 64) {
                         let idx = if interval_ms > 0 { seq + 1 } else { seq - 64 };
@@ -1562,7 +2138,7 @@ fn run_real_tx(
                 let (_, mut reply) = delayed_replies.swap_remove(idx);
                 reply.timestamp_us = started_at.elapsed().as_micros() as u64;
                 reply.direction = FrameDirection::Tx;
-                if port.send_frame(&reply).is_ok() {
+                if sender.send_one(&reply).is_ok() {
                     stats.lock().unwrap().record_frame(&reply);
                     fanout_frame(&reply, &dbc, &plot, &proto, &recorder);
                     store.write().unwrap().push(reply);
@@ -1579,13 +2155,13 @@ fn run_real_tx(
                 mutate_payload(&mut item.frame, item.data_rule, item.step, &mut rng_state);
                 item.step = item.step.wrapping_add(1);
                 item.frame.timestamp_us = started_at.elapsed().as_micros() as u64;
-                if let Err(e) = port.send_frame(&item.frame) {
+                if let Err(e) = sender.send_one(&item.frame) {
                     let mut st = stats.lock().unwrap();
                     st.connected = false;
                     st.running = false;
                     st.last_error = Some(format!("周期发送失败: {e}"));
                     stop.store(true, Ordering::Release);
-                    return Some(port);
+                    return sender;
                 }
                 stats.lock().unwrap().record_frame(&item.frame);
                 fanout_frame(&item.frame, &dbc, &plot, &proto, &recorder);
@@ -1598,10 +2174,10 @@ fn run_real_tx(
             }
         }
         if flushed {
-            let _ = port.flush();
+            sender.flush_tx();
         }
     }
-    Some(port)
+    sender
 }
 
 #[allow(clippy::too_many_arguments)]

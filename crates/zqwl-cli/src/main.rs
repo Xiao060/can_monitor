@@ -113,14 +113,25 @@ fn resolve_port(explicit: Option<String>) -> Result<String, String> {
     if let Some(p) = explicit {
         return Ok(p);
     }
+    CanSession::list_devices()
+        .into_iter()
+        .find(|d| !d.is_mock)
+        .map(|d| d.port_name)
+        .ok_or_else(|| {
+            "no CAN analyzer found (ZQWL / SocketCAN / PCAN); pass --port mock://virtual-200u for virtual mode"
+                .into()
+        })
+}
+
+fn resolve_zqwl_port(explicit: Option<String>) -> Result<String, String> {
+    if let Some(p) = explicit {
+        return Ok(p);
+    }
     let devs = scan_zqwl_devices().map_err(|e| format!("scan failed: {e}"))?;
     devs.into_iter()
         .next()
         .map(|d| d.port_name)
-        .ok_or_else(|| {
-            "no ZQWL-CANFD USB device found (VID 0x3562); pass --port mock://virtual-200u for virtual mode"
-                .into()
-        })
+        .ok_or_else(|| "no ZQWL-CANFD USB device found (VID 0x3562)".into())
 }
 
 fn print_json<T: serde::Serialize>(val: &T) -> Result<(), String> {
@@ -221,22 +232,25 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     if as_json {
         return print_json(&CanSession::list_devices());
     }
-    let devs = scan_zqwl_devices().map_err(|e| format!("scan failed: {e}"))?;
+    let devs: Vec<_> = CanSession::list_devices()
+        .into_iter()
+        .filter(|d| !d.is_mock)
+        .collect();
     if devs.is_empty() {
-        println!("No ZQWL CAN/CANFD devices found.");
+        println!("No CAN/CANFD devices found (ZQWL / SocketCAN / PCAN).");
         return Ok(());
     }
     for (i, d) in devs.iter().enumerate() {
         println!(
-            "[{i}] {} | {:04X}:{:04X} ({}, {}ch, FD={}) | USB SN={} | Product={}",
+            "[{i}] {} | {:04X}:{:04X} ({}, {}ch, FD={}) | SN={} | {}",
             d.port_name,
             d.vid,
             d.pid,
             d.kind.label(),
-            d.kind.channel_count(),
-            d.kind.supports_fd(),
+            d.channel_count,
+            d.supports_fd,
             d.usb_serial.as_deref().unwrap_or("-"),
-            d.product.as_deref().unwrap_or("-"),
+            d.label,
         );
     }
     Ok(())
@@ -264,7 +278,7 @@ fn cmd_info(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown argument for info: {other}")),
         }
     }
-    let port_name = resolve_port(port_arg)?;
+    let port_name = resolve_zqwl_port(port_arg)?;
     if !as_json {
         println!("Opening {port_name} ...");
     }
@@ -421,7 +435,7 @@ fn cmd_monitor(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| format!("unsupported preset arb kbps: {arb_kbps}"))?;
     let data = DataBaud::from_kbps(data_kbps)
         .ok_or_else(|| format!("unsupported preset data kbps: {data_kbps}"))?;
-    let port_name = resolve_port(port_arg)?;
+    let port_name = resolve_zqwl_port(port_arg)?;
     let mut dev = ZqwlPort::open(&port_name).map_err(|e| e.to_string())?;
     dev.stop_all_channels().map_err(|e| e.to_string())?;
 
@@ -571,7 +585,7 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| format!("unsupported preset arb kbps: {arb_kbps}"))?;
     let data = DataBaud::from_kbps(data_kbps)
         .ok_or_else(|| format!("unsupported preset data kbps: {data_kbps}"))?;
-    let port_name = resolve_port(port_arg)?;
+    let port_name = resolve_zqwl_port(port_arg)?;
     let mut tx_dev = ZqwlPort::open(&port_name).map_err(|e| e.to_string())?;
     tx_dev.stop_all_channels().map_err(|e| e.to_string())?;
 

@@ -82,10 +82,11 @@ export function DevicePanel() {
   };
 
   useEffect(() => {
-    if (!selectedPort && devices.length > 0) {
+    if (devices.length === 0) return;
+    if (!selectedPort || (!status?.connected && !devices.some((d) => d.portName === selectedPort))) {
       setSelectedPort(devices[0].portName);
     }
-  }, [devices, selectedPort]);
+  }, [devices, selectedPort, status?.connected]);
 
   const updateChannel = (ch: 0 | 1, patch: Partial<CanChannelConfig>) => {
     setDraftConfigs((prev) => {
@@ -140,6 +141,18 @@ export function DevicePanel() {
 
   const connected = status?.connected ?? false;
   const running = status?.running ?? false;
+  const selectedDevice = devices.find((d) => d.portName === selectedPort);
+  const activePortName = (connected ? status?.portName : selectedPort) ?? "";
+  const isSocketCan = activePortName.startsWith("socketcan://");
+  const isPcanWin = activePortName.startsWith("pcan://");
+  const isZqwlLike = !isSocketCan && !isPcanWin;
+  const channelCount = connected
+    ? (status?.channelCount ?? 2)
+    : (selectedDevice?.channelCount ?? 2);
+  const supportsFd = connected
+    ? (status?.supportsFd ?? true)
+    : (selectedDevice?.supportsFd ?? true);
+  const visibleChannels: (0 | 1)[] = channelCount === 1 ? [0] : [0, 1];
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto bg-slate-100 p-3 text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
@@ -148,7 +161,7 @@ export function DevicePanel() {
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
             <Cpu className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-            设备连接（ZQWL-UCANFD）
+            设备连接（ZQWL / PCAN / SocketCAN）
           </span>
           <button
             type="button"
@@ -240,10 +253,15 @@ export function DevicePanel() {
             </span>
           </div>
         )}
+        {isSocketCan && (
+          <div className="mt-2 rounded border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[0.7rem] text-sky-800 dark:text-sky-200">
+            Linux SocketCAN 模式（兼容 PEAK PCAN-USB 等）：启动时自动检测或通过 Polkit 配置波特率并拉起接口。
+          </div>
+        )}
       </section>
 
-      {/* Dual Channel Config */}
-      {([0, 1] as const).map((ch) => {
+      {/* Channel Config (1ch for PCAN/SocketCAN, 2ch for ZQWL-200U / Mock) */}
+      {visibleChannels.map((ch) => {
         const cfg = draftConfigs[ch];
         const chAccent =
           ch === 0
@@ -285,24 +303,26 @@ export function DevicePanel() {
                   <Radar className="h-2.5 w-2.5 text-sky-500" />
                   {detectingCh === ch ? "探测中..." : "波特率探测"}
                 </button>
-                <label className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={cfg.use_custom_baud}
-                    disabled={running}
-                    onChange={(e) => updateChannel(ch, { use_custom_baud: e.target.checked })}
-                    className="accent-sky-500"
-                  />
-                  自定义
-                </label>
+                {isZqwlLike && (
+                  <label className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={cfg.use_custom_baud}
+                      disabled={running}
+                      onChange={(e) => updateChannel(ch, { use_custom_baud: e.target.checked })}
+                      className="accent-sky-500"
+                    />
+                    自定义
+                  </label>
+                )}
               </div>
             </div>
 
-            {!cfg.use_custom_baud ? (
-              <div className="grid grid-cols-2 gap-2">
+            {!cfg.use_custom_baud || !isZqwlLike ? (
+              <div className={supportsFd ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-2"}>
                 <div>
                   <div className="mb-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
-                    仲裁域波特率
+                    {supportsFd ? "仲裁域波特率" : "CAN 波特率（经典 CAN 2.0）"}
                   </div>
                   <select
                     value={cfg.arb_baud}
@@ -319,25 +339,27 @@ export function DevicePanel() {
                     ))}
                   </select>
                 </div>
-                <div>
-                  <div className="mb-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
-                    数据域波特率 (FD)
+                {supportsFd && (
+                  <div>
+                    <div className="mb-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
+                      数据域波特率 (FD)
+                    </div>
+                    <select
+                      value={cfg.data_baud}
+                      disabled={running}
+                      onChange={(e) =>
+                        updateChannel(ch, { data_baud: e.target.value as DataBaud })
+                      }
+                      className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono-code text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+                    >
+                      {DATA_BAUD_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <select
-                    value={cfg.data_baud}
-                    disabled={running}
-                    onChange={(e) =>
-                      updateChannel(ch, { data_baud: e.target.value as DataBaud })
-                    }
-                    className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 font-mono-code text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
-                  >
-                    {DATA_BAUD_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
@@ -443,16 +465,18 @@ export function DevicePanel() {
 
       {/* Start / Stop Actions */}
       <section className="rounded-md border border-slate-300 bg-white p-2.5 dark:border-slate-700 dark:bg-[#1c2331]">
-        <label className="mb-2 flex cursor-pointer items-center gap-1.5 text-[0.75rem] text-slate-700 dark:text-slate-300">
-          <input
-            type="checkbox"
-            checked={saveToFlash}
-            disabled={running}
-            onChange={(e) => setSaveToFlash(e.target.checked)}
-            className="accent-amber-500"
-          />
-          参数写入设备 Flash（默认关闭以保护 Flash 寿命）
-        </label>
+        {isZqwlLike && (
+          <label className="mb-2 flex cursor-pointer items-center gap-1.5 text-[0.75rem] text-slate-700 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={saveToFlash}
+              disabled={running}
+              onChange={(e) => setSaveToFlash(e.target.checked)}
+              className="accent-amber-500"
+            />
+            参数写入设备 Flash（默认关闭以保护 Flash 寿命）
+          </label>
+        )}
 
         {!running ? (
           <button
@@ -477,43 +501,45 @@ export function DevicePanel() {
         )}
       </section>
 
-      {/* CAN0 <-> CAN1 Bridge Relay */}
-      <section className="rounded-md border border-slate-300 bg-white p-2.5 dark:border-slate-700 dark:bg-[#1c2331]">
-        <div className="mb-1.5 flex items-center justify-between">
-          <span className="flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
-            <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-            CAN0 ↔ CAN1 软件透传中继
-          </span>
-          <span className="font-mono-code text-[0.6875rem] text-slate-600 dark:text-slate-300">
-            已转发: {relay.relayedCount.toLocaleString()}
-          </span>
-        </div>
-        <div className="flex items-center gap-3 text-[0.75rem]">
-          <label className="flex cursor-pointer items-center gap-1 text-slate-800 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={relay.can0ToCan1}
-              onChange={(e) => toggleRelay(e.target.checked, relay.can1ToCan0)}
-              className="accent-cyan-500"
-            />
-            CAN0 → CAN1
-          </label>
-          <label className="flex cursor-pointer items-center gap-1 text-slate-800 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={relay.can1ToCan0}
-              onChange={(e) => toggleRelay(relay.can0ToCan1, e.target.checked)}
-              className="accent-cyan-500"
-            />
-            CAN1 → CAN0
-          </label>
-        </div>
-        {(relay.can0ToCan1 || relay.can1ToCan0) && (
-          <div className="mt-1 text-[0.6875rem] text-amber-700 dark:text-amber-300">
-            注意：若 CAN0 与 CAN1 物理短接，请勿开启透传中继以免形成总线广播风暴。
+      {/* CAN0 <-> CAN1 Bridge Relay (Dual-channel devices only) */}
+      {channelCount >= 2 && (
+        <section className="rounded-md border border-slate-300 bg-white p-2.5 dark:border-slate-700 dark:bg-[#1c2331]">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
+              <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+              CAN0 ↔ CAN1 软件透传中继
+            </span>
+            <span className="font-mono-code text-[0.6875rem] text-slate-600 dark:text-slate-300">
+              已转发: {relay.relayedCount.toLocaleString()}
+            </span>
           </div>
-        )}
-      </section>
+          <div className="flex items-center gap-3 text-[0.75rem]">
+            <label className="flex cursor-pointer items-center gap-1 text-slate-800 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={relay.can0ToCan1}
+                onChange={(e) => toggleRelay(e.target.checked, relay.can1ToCan0)}
+                className="accent-cyan-500"
+              />
+              CAN0 → CAN1
+            </label>
+            <label className="flex cursor-pointer items-center gap-1 text-slate-800 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={relay.can1ToCan0}
+                onChange={(e) => toggleRelay(relay.can0ToCan1, e.target.checked)}
+                className="accent-cyan-500"
+              />
+              CAN1 → CAN0
+            </label>
+          </div>
+          {(relay.can0ToCan1 || relay.can1ToCan0) && (
+            <div className="mt-1 text-[0.6875rem] text-amber-700 dark:text-amber-300">
+              注意：若 CAN0 与 CAN1 物理短接，请勿开启透传中继以免形成总线广播风暴。
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Mock High-Throughput Traffic Generator */}
       {status?.isMock && running && (

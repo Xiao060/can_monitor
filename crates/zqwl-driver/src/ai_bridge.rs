@@ -536,7 +536,7 @@ pub fn dispatch_tool(
                     .find(|d| !d.is_mock)
                     .map(|d| d.port_name)
                     .ok_or_else(|| {
-                        "未发现实机 ZQWL CAN-FD 设备；可显式传 portName=\"mock://virtual-200u\" 使用虚拟模式".to_string()
+                        "未发现实机 CAN 分析仪（ZQWL / SocketCAN / PCAN）；可显式传 portName=\"mock://virtual-200u\" 使用虚拟模式".to_string()
                     })?
             };
             let st = handle.session.lock().unwrap().connect(&port_name)?;
@@ -1100,11 +1100,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "can_connect",
-            "description": "Connect to a ZQWL CAN/CAN-FD analyzer (auto-selects first real device if portName omitted, or pass 'mock://virtual-200u'). If the ZQWL desktop GUI is already running and connected, check can_status first — tools automatically share its live serial session.",
+            "description": "Connect to a CAN/CAN-FD analyzer (ZQWL serial, Linux socketcan://can0 such as PEAK PCAN-USB, Windows pcan://PCAN_USBBUS1, or mock://virtual-200u). Auto-selects first real device if portName omitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "portName": { "type": "string", "description": "Serial port path (e.g. /dev/ttyACM0, COM3) or mock://virtual-200u" }
+                    "portName": { "type": "string", "description": "Port/URI (e.g. /dev/ttyACM0, COM3, socketcan://can0, pcan://PCAN_USBBUS1, or mock://virtual-200u)" }
                 }
             }
         },

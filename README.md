@@ -1,13 +1,16 @@
 # ZQWL CAN-FD Pro (`v1.0.0`)
 
-面向智嵌物联 **ZQWL-UCANFD-200U**（及同系列 1/2/4 通道 USB 转 CAN/CAN-FD 分析仪）的跨平台高性能桌面上位机。采用 **Rust + Tauri v2 + React 19 + dockview + uPlot** 架构，原生支持 **Linux** 与 **Windows**，功能全面对标 ZCANPRO 并内置 **UDS / CANopen / SAE J1939** 三大高层协议。
+面向智嵌物联 **ZQWL-UCANFD-200U**（及同系列 1/2/4 通道 USB 转 CAN/CAN-FD 分析仪）、**PEAK-System PCAN-USB / PCAN-USB FD** 以及任意 **Linux SocketCAN** 设备的跨平台高性能桌面上位机。采用 **Rust + Tauri v2 + React 19 + dockview + uPlot** 架构，原生支持 **Linux** 与 **Windows**，功能全面对标 ZCANPRO 并内置 **UDS（全部 27 项服务）/ CANopen / SAE J1939** 三大高层协议。
 
 ---
 
 ## 核心功能一览
 
 - **多屏与高分屏工作台**：`dockview` 窗口内自由分屏与布局记忆、任意子窗口一键弹出为**独立系统窗口**（支持拖拽至副屏、窗口置顶、跨屏状态联动与一键归位），以及全局字体缩放（`80%–180%`）与独立菜单/标签栏尺寸预设。
-- **设备与双通道管理**：自动识别 `VID:PID=3562:0100..0105`，支持经典 CAN（5k–1M）与 CAN-FD+BRS（最高 5M/64B）、60 MHz 自定义波特率/采样点自动求解、一键波特率探测、默认免写 Flash 启动、USB 拔插断线自动重连、**CAN0 ↔ CAN1 软件透传中继**及 20,000 fps Mock 虚拟压测模式。
+- **多品牌分析仪与通道管理**：
+  - **智嵌 ZQWL 系列**：自动识别 `VID:PID=3562:0100..0105`，支持经典 CAN（5k–1M）与 CAN-FD+BRS（最高 5M/64B）、60 MHz 自定义波特率/采样点自动求解、一键波特率探测、默认免写 Flash 启动、USB 拔插断线自动重连、**CAN0 ↔ CAN1 软件透传中继**。
+  - **PEAK PCAN-USB / 通用 SocketCAN**：Linux 下原生支持 `PF_CAN` / `CAN_RAW`（自动识别 `VID:PID=0C72:000C` `PCAN-USB`、`PCAN-USB FD`、Kvaser、Candlelight/`gs_usb`、`vcan*` 等 `socketcan://can*` 接口，含内核级滤波、错误帧 `BusState/TEC/REC` 与 Polkit 波特率拉起）；Windows 下自动动态加载 `PCANBasic.dll` 支持 `pcan://PCAN_USBBUS1..8`。
+  - **离线仿真**：内置 20,000 fps Mock 虚拟压测模式。
 - **监控与合并显示**：百万级虚拟滚动 Trace 视图、按 `(通道+ID+类型)` 聚合的合并显示与 64B 变化字节渐隐高亮、硬件 14 组 ID+Mask 滤波 + 软件区间/黑名单/Payload 通配符过滤、关键字高亮上下跳转。
 - **报文发送中心**：单次/定次发送、多路独立高精度周期定时发送、递增/随机数据规则、触发自动应答（Trigger-Reply）及发送方案 JSON 导入导出。
 - **DBC 数据库与交互发送**：系统原生文件对话框导入 `.dbc`（自动识别 **UTF-8 / UTF-16 / GB18030(GBK)** 编码，兼容老版 Windows 中文注释）、Intel/Motorola/有符号/浮点/Multiplexer `M/mN`/`VAL_` 枚举/CAN-FD 64B 全解析、滚动/合并双视图行内解码及交互式物理量滑块打包发帧（内置示例 DBC）。

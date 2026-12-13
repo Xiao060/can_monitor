@@ -4938,6 +4938,7 @@ name = "zqwl-driver"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "libc",
  "serde",
  "serde_json",
  "serialport",
