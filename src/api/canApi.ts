@@ -11,6 +11,7 @@ import type {
   HwFilterConfigDto,
   IsoTpConfig,
   J1939SnapshotDto,
+  LocalApiInfo,
   LogFormat,
   MergeSnapshotDto,
   PeriodicTxTask,
@@ -200,4 +201,5 @@ export const canApi = {
   saveJsonDialog: (defaultName: string, jsonContent: string) =>
     call<string | null>("save_json_dialog", { defaultName, jsonContent }),
   openJsonDialog: () => call<string | null>("open_json_dialog"),
+  getLocalApiInfo: () => call<LocalApiInfo | null>("get_local_api_info"),
 };

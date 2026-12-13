@@ -682,3 +682,13 @@ export interface EdsPickResultDto {
   fileName: string;
   encoding: string;
 }
+
+export interface LocalApiInfo {
+  url: string;
+  host: string;
+  port: number;
+  token: string;
+  pid: number;
+  version: string;
+  discoveryFile: string;
+}

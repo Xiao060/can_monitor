@@ -13,6 +13,9 @@
 - **DBC 数据库与交互发送**：系统原生文件对话框导入 `.dbc`（自动识别 **UTF-8 / UTF-16 / GB18030(GBK)** 编码，兼容老版 Windows 中文注释）、Intel/Motorola/有符号/浮点/Multiplexer `M/mN`/`VAL_` 枚举/CAN-FD 64B 全解析、滚动/合并双视图行内解码及交互式物理量滑块打包发帧（内置示例 DBC）。
 - **实时信号曲线（uPlot）**：支持最多 16 路 DBC 信号或无 DBC 原始 Bit 切片、左右独立双 Y 轴（`Y1`/`Y2`）、Min-Max 峰谷降采样、双游标 `ΔT / ΔY` 测量，并通过原生保存对话框导出 PNG 与 CSV。
 - **流式录制与倍速回放**：原生保存/打开对话框支持 Vector `.asc`、`.csv`、二进制 `.zlog` 一键录放；独立 I/O 线程无阻塞落盘，支持 `0.1x–10x` / 极速 `0x` 离线注入监控与曲线或受控重放至物理总线。
+- **无头 CLI + MCP Server + GUI 共享本机 API (`zqwl-probe` & `127.0.0.1:17921`)**：
+  - **无窗口独立运行**：纯 Rust 无 GUI 依赖（~2.3 MB，不依赖 GTK/WebKit），支持脚本抓包/离线日志分析与标准 `stdio` MCP（14 个工具）。
+  - **开着窗口共享串口**：桌面端启动后自动在仅本机 `127.0.0.1:17921` 提供带随机令牌与防 CSRF 保护的 HTTP/JSON & MCP RPC 接口；`zqwl-probe mcp` 与 CLI 自动发现并透明共享桌面端的实时串口会话与 DBC，无需断开窗口即可让本机 AI 边看边分析。
 - **三大高层协议**：
   - **UDS 诊断**：ISO-TP（8B CAN & 64B CAN-FD 填充/逃逸单帧/32-bit 首帧/`NRC 0x78` 等待）、全量中英文 NRC 字典、DTC 状态位解析、`0x27` 种子密钥生成、`0x3E 80` 自动保活、诊断序列脚本及内置模拟 ECU。
   - **CANopen**：COB-ID 自动分类、在线节点与心跳周期监控、EDS/DCF 导入（内置 CiA 402 示例）、NMT/SYNC 控制、SDO 快速与分段读写。
@@ -49,10 +52,79 @@ npm run tauri dev
   ```bash
   cd packaging/arch && makepkg -si
   ```
-- **命令行硬件诊断工具 (`zqwl-probe`)**：
+- **无头 CLI / MCP Server (`zqwl-probe`)**：
   ```bash
-  cargo run -p zqwl-cli -- scan
+  cargo build --release -p zqwl-cli
+  # 输出至 target/release/zqwl-probe（无 GUI 依赖）
   ```
+
+---
+
+## 无头 CLI、本机 AI (MCP Server) 与 GUI 共享串口 API
+
+支持两种无缝切换的模式：
+1. **桌面窗口未打开**：`zqwl-probe` 直接独占串口（或分析离线 `.asc/.csv/.zlog`）完成无头抓包、解码、发帧、UDS/CANopen 诊断。
+2. **桌面窗口已打开**：桌面端自动在 `127.0.0.1:17921`（冲突时自动顺延空闲端口）启动本机共享 API，状态栏右下角显示 **`API :17921`**（点击可查看/复制 URL、随机 Token 与 `curl` 示例）。`zqwl-probe mcp`（默认自动模式）以及 `capture` / `send` / `uds` / `sdo` 会**自动发现并共享桌面端的实时串口与 DBC**，不再产生串口占用冲突；也可传 `--gui` 强制共享或 `--standalone` 强制独立运行，或通过 `ZQWL_API_DISABLE=1` 关闭桌面端本机 API。
+
+### 常用无头 CLI & GUI 共享命令
+
+```bash
+# 1. 查看正在运行的桌面端本机 API 地址、Token 与 curl 示例
+./target/release/zqwl-probe api-info
+
+# 2. 查看桌面端实时连接状态、帧数与已加载 DBC
+./target/release/zqwl-probe status --json
+
+# 3. 扫描已连接的 ZQWL 分析仪（输出 JSON）
+./target/release/zqwl-probe scan --json
+
+# 4. 实时抓包 3 秒并输出 AI 摘要 JSON（窗口已连接时自动共享窗口串口，否则直连硬件）
+./target/release/zqwl-probe capture --arb 500k --data 2000k --seconds 3 \
+  --dbc motor.dbc --save capture.asc --json
+
+# 5. 离线分析已有 .asc / .csv / .zlog 日志（无需硬件）
+./target/release/zqwl-probe analyze capture.asc --dbc motor.dbc --json
+
+# 6. 按原始 ID 或按 DBC 物理信号打包发帧，并可选等待应答
+./target/release/zqwl-probe send --ch 0 --id 0x100 --payload "11 22 33 44" --listen-ms 200 --json
+./target/release/zqwl-probe send --demo-dbc --msg VCU_DriveCmd \
+  --sig MotorSpeedRpm=3000 --sig MotorTorqueNm=50 --sig DriveMode=1 --json
+
+# 7. 执行 UDS 诊断序列（支持 --fd --brs；不接硬件时可加 --virtual-ecu 测试）
+./target/release/zqwl-probe uds --tx-id 0x7E0 --rx-id 0x7E8 \
+  --req "10 03" --req "22 F1 90" --req "19 02 FF" --json
+
+# 8. 执行 CANopen SDO 读写
+./target/release/zqwl-probe sdo --node 1 --index 0x1008 --sub 0 --json
+```
+
+### 直连桌面端本机 HTTP/JSON API（与 GUI 共享串口）
+
+桌面端仅监听 `127.0.0.1`，拒绝任何含 `Origin` 头的浏览器跨站请求（防 CSRF），并通过单次启动随机 Token 鉴权（自动写入用户私有 `0600` 发现文件 `$XDG_RUNTIME_DIR/zqwl-canfd-api.json` 或 `%LOCALAPPDATA%\zqwl-canfd-pro\local-api.json`）：
+
+| 端点 | 说明 |
+| :--- | :--- |
+| `GET /health` | 存活探测与当前串口连接状态（免鉴权，无敏感报文数据） |
+| `GET /api/status` | 当前连接、总线状态、TEC/REC、FPS、已加载 DBC 与录制状态 |
+| `GET /api/summary?waitMs=500&sampleLimit=20` | AI 友好的总线聚合摘要（ID 周期、DBC 信号统计、CANopen、J1939 DM1） |
+| `GET /api/tools` | 列出全部 14 个工具 JSON Schema |
+| `POST /api/tools/<tool_name>` | 直接调用任意工具（如 `can_query_frames`、`can_send_frame`、`can_uds_exchange`、`can_load_dbc`） |
+| `POST /rpc` | 标准 MCP JSON-RPC 2.0 HTTP 端点 |
+
+### 本机 AI MCP Server 配置（Antigravity / Claude / Cursor 等）
+
+在 MCP 客户端配置文件中加入以下 `stdio` 服务即可直接调用 14 个 CAN 工具（桌面端开着时自动共享窗口串口，关闭时自动切换为无头直连模式）：
+
+```json
+{
+  "mcpServers": {
+    "zqwl-canfd": {
+      "command": "/path/to/ZQWL/target/release/zqwl-probe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ---
 
@@ -77,5 +149,5 @@ npm run tauri dev
 - `crates/zqwl-dbc`：Vector `.dbc` 解析与 Intel/Motorola/Mux 编解码引擎
 - `crates/zqwl-log`：`.asc` / `.csv` / `.zlog` 流式录制与日志加载
 - `crates/zqwl-proto`：UDS (ISO-TP + 14229)、CANopen (CiA 301/302 + EDS)、SAE J1939 引擎
-- `crates/zqwl-cli`：命令行硬件探测与 CAN0↔CAN1 压测工具 `zqwl-probe`
+- `crates/zqwl-cli`：无头 CLI 与标准 `stdio` MCP Server (`zqwl-probe`)，支持硬件探测、抓包/离线日志 AI 摘要、DBC/UDS/CANopen 自动化与 CAN0↔CAN1 压测
 - `src-tauri` & `src`：Tauri v2 桌面宿主机与 React 19 + TypeScript 前端工作台

@@ -10,3 +10,5 @@ zqwl-log = { path = "../zqwl-log" }
 zqwl-proto = { path = "../zqwl-proto" }
 serialport = "4"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+encoding_rs = "0.8"

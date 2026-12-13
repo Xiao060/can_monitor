@@ -15,6 +15,7 @@ import {
   BarChart3,
   Circle,
   Cpu,
+  Copy,
   Database,
   Disc,
   ExternalLink,
@@ -39,7 +40,8 @@ import {
   Truck,
   X,
 } from "lucide-react";
-import { isTauriRuntime } from "./api/canApi";
+import { canApi, isTauriRuntime } from "./api/canApi";
+import type { LocalApiInfo } from "./types/can";
 import {
   MENU_BAR_PRESETS,
   WorkbenchProvider,
@@ -238,8 +240,26 @@ function WorkbenchShell() {
 
   const [showHelp, setShowHelp] = useState(false);
   const [showDisplay, setShowDisplay] = useState(false);
+  const [showApiModal, setShowApiModal] = useState(false);
+  const [localApiInfo, setLocalApiInfo] = useState<LocalApiInfo | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [detachedPanels, setDetachedPanels] = useState<Set<PanelId>>(() => new Set());
   const dockApiRef = useRef<DockviewApi | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    canApi
+      .getLocalApiInfo()
+      .then((info) => setLocalApiInfo(info))
+      .catch(() => {});
+  }, []);
+
+  const copyText = (key: string, text: string) => {
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
+    }).catch(() => {});
+  };
 
   const ensureDockedPanel = useCallback((id: PanelId, title?: string) => {
     const api = dockApiRef.current;
@@ -407,6 +427,7 @@ function WorkbenchShell() {
       if (ev.key === "Escape") {
         if (showHelp) setShowHelp(false);
         if (showDisplay) setShowDisplay(false);
+        if (showApiModal) setShowApiModal(false);
         return;
       }
       if (ev.key === "F5") {
@@ -474,6 +495,7 @@ function WorkbenchShell() {
     resetDisplayPrefs,
     running,
     setPaused,
+    showApiModal,
     showDisplay,
     showHelp,
     startChannels,
@@ -912,6 +934,84 @@ function WorkbenchShell() {
         </div>
       )}
 
+      {/* Local Shared API Modal */}
+      {showApiModal && localApiInfo && (
+        <div
+          onClick={() => setShowApiModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-lg border border-slate-300 bg-white p-4 text-xs shadow-xl dark:border-slate-600 dark:bg-[#1b2230]"
+          >
+            <div className="mb-3 flex items-center justify-between font-bold text-slate-900 dark:text-white">
+              <span className="flex items-center gap-1.5">
+                <Network className="h-4 w-4 text-emerald-500" />
+                本机共享 API（与当前窗口共享串口，仅 127.0.0.1）
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowApiModal(false)}
+                className="rounded p-0.5 hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-3 text-slate-600 dark:text-slate-300">
+              本机 AI（<code className="font-mono-code">zqwl-probe mcp</code>）与 CLI 命令会自动发现此接口并直接共享当前串口与 DBC，无需断开窗口。
+            </p>
+            <div className="space-y-2 font-mono-code">
+              <div className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#141923]">
+                <span className="truncate">URL: {localApiInfo.url}</span>
+                <button
+                  type="button"
+                  onClick={() => copyText("url", localApiInfo.url)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 px-2 py-0.5 font-sans hover:bg-slate-200 dark:border-slate-600 dark:hover:bg-slate-700"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedKey === "url" ? "已复制" : "复制"}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#141923]">
+                <span className="truncate">Token: {localApiInfo.token}</span>
+                <button
+                  type="button"
+                  onClick={() => copyText("token", localApiInfo.token)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 px-2 py-0.5 font-sans hover:bg-slate-200 dark:border-slate-600 dark:hover:bg-slate-700"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedKey === "token" ? "已复制" : "复制"}
+                </button>
+              </div>
+              <div className="rounded border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-[#141923]">
+                <div className="mb-1 flex items-center justify-between font-sans text-slate-600 dark:text-slate-300">
+                  <span>curl 快速测试（读取 AI 总线摘要）</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        "curl",
+                        `curl -H "Authorization: Bearer ${localApiInfo.token}" "${localApiInfo.url}/api/summary?sampleLimit=10"`,
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 hover:bg-slate-200 dark:border-slate-600 dark:hover:bg-slate-700"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copiedKey === "curl" ? "已复制" : "复制命令"}
+                  </button>
+                </div>
+                <div className="break-all text-[0.72rem] text-slate-800 dark:text-emerald-300">
+                  {`curl -H "Authorization: Bearer ${localApiInfo.token}" "${localApiInfo.url}/api/summary?sampleLimit=10"`}
+                </div>
+              </div>
+              <div className="truncate text-[0.7rem] text-slate-500 dark:text-slate-400">
+                发现文件: {localApiInfo.discoveryFile}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Bottom Live Bus Status Bar */}
       <footer className="zqwl-statusbar flex flex-wrap shrink-0 items-center gap-x-3 gap-y-1 border-t border-slate-300 bg-white px-3 py-0.5 font-mono-code text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
         <span className="flex items-center gap-1.5 font-medium">
@@ -984,6 +1084,17 @@ function WorkbenchShell() {
             <span className="font-semibold text-amber-600 dark:text-amber-300">
               失步: {status?.droppedBytes}B
             </span>
+          )}
+          {localApiInfo && (
+            <button
+              type="button"
+              onClick={() => setShowApiModal(true)}
+              title={`本机共享 API 运行中 (${localApiInfo.url}) — 点击查看令牌与接入示例`}
+              className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[0.72rem] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              API :{localApiInfo.port}
+            </button>
           )}
         </div>
       </footer>

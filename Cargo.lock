@@ -4910,8 +4910,13 @@ dependencies = [
 name = "zqwl-cli"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
+ "serde",
+ "serde_json",
  "zqwl-core",
  "zqwl-driver",
+ "zqwl-log",
+ "zqwl-proto",
 ]
 
 [[package]]
@@ -4932,7 +4937,9 @@ dependencies = [
 name = "zqwl-driver"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "serde",
+ "serde_json",
  "serialport",
  "zqwl-core",
  "zqwl-dbc",

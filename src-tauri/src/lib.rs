@@ -12,10 +12,10 @@ use zqwl_core::store::{
 };
 use zqwl_dbc::{BUILTIN_DEMO_DBC, DbcDatabase, DbcManager, DecodedMessageDto};
 use zqwl_driver::{
-    BaudDetectResult, CanSession, DeviceEntry, HwFilterConfigDto, PeriodicTxTask, PlotSeriesDef,
-    PlotSnapshotDto, PlotStore, ProtoHub, RelayConfigDto, ReplayEngine, ReplayStatusDto,
-    SendFrameRequest, SessionReader, SessionStatusDto, StartChannelsRequest, StatsSnapshotDto,
-    TesterPresentStatusDto, TriggerRule,
+    BaudDetectResult, CanSession, CanSessionHandle, DeviceEntry, HwFilterConfigDto, LocalApiInfo,
+    LocalApiServer, PeriodicTxTask, PlotSeriesDef, PlotSnapshotDto, PlotStore, ProtoHub,
+    RelayConfigDto, ReplayEngine, ReplayStatusDto, SendFrameRequest, SessionReader,
+    SessionStatusDto, StartChannelsRequest, StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
 };
 use zqwl_log::{LogFormat, RecorderStatusDto};
 use zqwl_proto::canopen::{
@@ -35,6 +35,7 @@ struct AppState {
     plot: Arc<RwLock<PlotStore>>,
     proto: Arc<ProtoHub>,
     replay: Arc<Mutex<ReplayEngine>>,
+    local_api: Mutex<Option<LocalApiServer>>,
 }
 
 impl AppState {
@@ -45,14 +46,32 @@ impl AppState {
         let dbc = Arc::clone(&session.dbc);
         let plot = Arc::clone(&session.plot);
         let proto = Arc::clone(&session.proto);
+        let session_arc = Arc::new(Mutex::new(session));
+
+        let api_handle = CanSessionHandle::from_parts(
+            Arc::clone(&session_arc),
+            reader.clone(),
+            Arc::clone(&store),
+            Arc::clone(&dbc),
+            Arc::clone(&proto),
+        );
+        let local_api = match LocalApiServer::start_from_env(api_handle) {
+            Ok(opt) => opt,
+            Err(e) => {
+                eprintln!("[zqwl-local-api] disabled due to error: {e}");
+                None
+            }
+        };
+
         Self {
-            session: Arc::new(Mutex::new(session)),
+            session: session_arc,
             reader,
             store,
             dbc,
             plot,
             proto,
             replay: Arc::new(Mutex::new(ReplayEngine::new())),
+            local_api: Mutex::new(local_api),
         }
     }
 }
@@ -992,6 +1011,16 @@ async fn open_json_dialog() -> Result<Option<String>, String> {
     .await
 }
 
+#[tauri::command]
+fn get_local_api_info(state: State<'_, AppState>) -> Option<LocalApiInfo> {
+    state
+        .local_api
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(LocalApiServer::info)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1071,9 +1100,13 @@ pub fn run() {
             save_png_dialog,
             save_json_dialog,
             open_json_dialog,
+            get_local_api_info,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+                if let Some(mut srv) = window.state::<AppState>().local_api.lock().unwrap().take() {
+                    srv.stop();
+                }
                 for (label, w) in window.app_handle().webview_windows() {
                     if label != "main" {
                         let _ = w.close();
