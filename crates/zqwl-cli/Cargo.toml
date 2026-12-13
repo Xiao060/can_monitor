@@ -1,0 +1,12 @@
+[package]
+name = "zqwl-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "zqwl-probe"
+path = "src/main.rs"
+
+[dependencies]
+zqwl-core = { path = "../zqwl-core" }
+zqwl-driver = { path = "../zqwl-driver" }

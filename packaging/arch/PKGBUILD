@@ -1,0 +1,30 @@
+# Maintainer: ZQWL CAN-FD Pro Contributors
+pkgname=zqwl-canfd-pro
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Cross-platform CAN / CAN-FD desktop workbench for ZQWL-UCANFD analyzers (ZCANPRO parity + UDS/CANopen/J1939)"
+arch=('x86_64')
+url="https://github.com/zqwl/zqwl-canfd-pro"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'systemd-libs')
+makedepends=('rust' 'cargo' 'nodejs' 'npm')
+options=('!lto')
+
+# Build directly from local checkout:
+#   cd packaging/arch && makepkg -si
+_srcdir="$(cd "${startdir}/../.." && pwd)"
+
+build() {
+  cd "$_srcdir"
+  npm ci
+  npm run build
+  cargo build --release -p zqwl-canfd-pro
+}
+
+package() {
+  cd "$_srcdir"
+  install -Dm755 "target/release/zqwl-canfd-pro" "$pkgdir/usr/bin/zqwl-canfd-pro"
+  install -Dm644 "src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/zqwl-canfd-pro.png"
+  install -Dm644 "packaging/arch/zqwl-canfd-pro.desktop" "$pkgdir/usr/share/applications/zqwl-canfd-pro.desktop"
+  install -Dm644 "docs/udev/99-zqwl-canfd.rules" "$pkgdir/usr/lib/udev/rules.d/99-zqwl-canfd.rules"
+}

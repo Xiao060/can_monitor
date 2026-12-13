@@ -1,0 +1,12 @@
+[package]
+name = "zqwl-driver"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+zqwl-core = { path = "../zqwl-core" }
+zqwl-dbc = { path = "../zqwl-dbc" }
+zqwl-log = { path = "../zqwl-log" }
+zqwl-proto = { path = "../zqwl-proto" }
+serialport = "4"
+serde = { version = "1", features = ["derive"] }

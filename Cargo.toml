@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zqwl-core",
+    "crates/zqwl-driver",
+    "crates/zqwl-dbc",
+    "crates/zqwl-log",
+    "crates/zqwl-proto",
+    "crates/zqwl-cli",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"

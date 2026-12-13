@@ -1,0 +1,653 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Database,
+  LineChart,
+  Plus,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { canApi } from "../api/canApi";
+import { useWorkbench } from "../context/WorkbenchContext";
+import type { DbcMessage, DbcSignal, EncodedDbcFrameDto } from "../types/can";
+
+function formatMsgId(id: number, isExtended: boolean): string {
+  return isExtended
+    ? `0x${id.toString(16).toUpperCase().padStart(8, "0")}`
+    : `0x${id.toString(16).toUpperCase().padStart(3, "0")}`;
+}
+
+function defaultSignalValue(sig: DbcSignal): number {
+  if (sig.min <= 0 && sig.max >= 0) return 0;
+  if (sig.max > sig.min) return sig.min;
+  return sig.offset;
+}
+
+export function DbcPanel() {
+  const {
+    status,
+    dbcs,
+    loadDemoDbc,
+    loadDbcText,
+    removeDbc,
+    setDbcChannel,
+    quickAddDbcPlot,
+    focusPanel,
+    periodicTasks,
+    updatePeriodicTasks,
+    setErrorMsg,
+  } = useWorkbench();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importChannel, setImportChannel] = useState<number | null>(null);
+  const [selectedDbId, setSelectedDbId] = useState<string | null>(null);
+  const [selectedMsgKey, setSelectedMsgKey] = useState<string | null>(null);
+  const [msgSearch, setMsgSearch] = useState("");
+
+  // Interactive signal sender state
+  const [sigValues, setSigValues] = useState<Record<string, number>>({});
+  const [encodedPreview, setEncodedPreview] = useState<EncodedDbcFrameDto | null>(null);
+  const [txChannel, setTxChannel] = useState(0);
+  const [txFd, setTxFd] = useState(false);
+  const [txBrs, setTxBrs] = useState(false);
+  const [txPeriodMs, setTxPeriodMs] = useState(100);
+  const [txToast, setTxToast] = useState<string | null>(null);
+
+  // Auto-select first DBC when list changes
+  useEffect(() => {
+    if (dbcs.length === 0) {
+      setSelectedDbId(null);
+      setSelectedMsgKey(null);
+      return;
+    }
+    if (!selectedDbId || !dbcs.some((d) => d.dbId === selectedDbId)) {
+      setSelectedDbId(dbcs[0].dbId);
+    }
+  }, [dbcs, selectedDbId]);
+
+  const currentDb = useMemo(
+    () => dbcs.find((d) => d.dbId === selectedDbId) ?? null,
+    [dbcs, selectedDbId]
+  );
+
+  const filteredMessages = useMemo(() => {
+    if (!currentDb) return [];
+    const q = msgSearch.trim().toLowerCase();
+    if (!q) return currentDb.messages;
+    return currentDb.messages.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        formatMsgId(m.id, m.isExtended).toLowerCase().includes(q) ||
+        m.signals.some((s) => s.name.toLowerCase().includes(q))
+    );
+  }, [currentDb, msgSearch]);
+
+  const currentMsg: DbcMessage | null = useMemo(() => {
+    if (!currentDb) return null;
+    if (selectedMsgKey) {
+      const found = currentDb.messages.find(
+        (m) => `${m.id}:${m.isExtended ? 1 : 0}` === selectedMsgKey
+      );
+      if (found) return found;
+    }
+    return filteredMessages[0] ?? currentDb.messages[0] ?? null;
+  }, [currentDb, filteredMessages, selectedMsgKey]);
+
+  // Reset signal draft values whenever selected message changes
+  useEffect(() => {
+    if (!currentMsg) {
+      setSigValues({});
+      setEncodedPreview(null);
+      return;
+    }
+    const init: Record<string, number> = {};
+    for (const s of currentMsg.signals) {
+      init[s.name] = defaultSignalValue(s);
+    }
+    setSigValues(init);
+    setTxFd(currentMsg.isFd || currentMsg.dlc > 8);
+    setTxBrs(currentMsg.isFd || currentMsg.dlc > 8);
+  }, [currentMsg?.id, currentMsg?.isExtended, selectedDbId]);
+
+  // Live preview encoded bytes from Rust backend
+  useEffect(() => {
+    if (!currentDb || !currentMsg) return;
+    let cancelled = false;
+    canApi
+      .encodeDbcMessage(currentDb.dbId, currentMsg.id, currentMsg.isExtended, sigValues)
+      .then((res) => {
+        if (!cancelled) setEncodedPreview(res);
+      })
+      .catch(() => {
+        if (!cancelled) setEncodedPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentDb, currentMsg, sigValues]);
+
+  const handleFileImport = async (file: File) => {
+    try {
+      const text = await file.text();
+      await loadDbcText(file.name, importChannel, text);
+    } catch (e) {
+      setErrorMsg(`读取 DBC 失败: ${String(e)}`);
+    }
+  };
+
+  const handleSendOnce = async () => {
+    if (!currentDb || !currentMsg) return;
+    try {
+      const enc =
+        encodedPreview ??
+        (await canApi.encodeDbcMessage(
+          currentDb.dbId,
+          currentMsg.id,
+          currentMsg.isExtended,
+          sigValues
+        ));
+      await canApi.sendFrame({
+        channel: txChannel,
+        id: enc.id,
+        isExtended: enc.isExtended,
+        isRemote: false,
+        isFd: txFd || enc.isFd || enc.data.length > 8,
+        isBrs: (txFd || enc.isFd) && txBrs,
+        singleShot: false,
+        data: enc.data,
+        count: 1,
+        intervalMs: 0,
+      });
+      setTxToast(`已发送 ${currentMsg.name} (${formatMsgId(enc.id, enc.isExtended)})`);
+      window.setTimeout(() => setTxToast(null), 2000);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleAddPeriodic = async () => {
+    if (!currentDb || !currentMsg) return;
+    try {
+      const enc =
+        encodedPreview ??
+        (await canApi.encodeDbcMessage(
+          currentDb.dbId,
+          currentMsg.id,
+          currentMsg.isExtended,
+          sigValues
+        ));
+      const newTask = {
+        taskId: `dbc-${Date.now()}`,
+        name: `DBC:${currentMsg.name}`,
+        enabled: true,
+        periodMs: Math.max(5, txPeriodMs),
+        channel: txChannel,
+        id: enc.id,
+        isExtended: enc.isExtended,
+        isRemote: false,
+        isFd: txFd || enc.isFd || enc.data.length > 8,
+        isBrs: (txFd || enc.isFd) && txBrs,
+        singleShot: false,
+        data: enc.data,
+      };
+      await updatePeriodicTasks([...periodicTasks, newTask]);
+      setTxToast(`已加入周期发送 (${newTask.periodMs} ms)`);
+      window.setTimeout(() => setTxToast(null), 2200);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-white text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-slate-100 px-3 py-1.5 dark:border-slate-700 dark:bg-[#1b2230]">
+        <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+          <Database className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+          DBC 数据库与交互式信号发送
+        </div>
+
+        <select
+          value={importChannel === null ? "all" : String(importChannel)}
+          onChange={(e) =>
+            setImportChannel(e.target.value === "all" ? null : Number(e.target.value))
+          }
+          className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+          title="导入 DBC 绑定的默认通道"
+        >
+          <option value="all">绑定: 全部通道</option>
+          <option value="0">仅 CAN0</option>
+          <option value="1">仅 CAN1</option>
+        </select>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".dbc,.txt"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) handleFileImport(f);
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+        >
+          <Upload className="h-3 w-3" />
+          导入 .dbc 文件
+        </button>
+
+        <button
+          type="button"
+          onClick={() => loadDemoDbc(importChannel)}
+          className="inline-flex items-center gap-1 rounded border border-teal-500/60 bg-teal-500/15 px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-500/25 dark:text-teal-300"
+        >
+          <Sparkles className="h-3 w-3" />
+          加载内置示例 DBC
+        </button>
+
+        <span className="ml-auto text-[11px] text-slate-600 dark:text-slate-300">
+          支持 Intel/Motorola、有符号/浮点、多路复用 (M/mN)、VAL_ 枚举与 CAN-FD 64B
+        </span>
+      </div>
+
+      {/* Main Content */}
+      {dbcs.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <Database className="h-10 w-10 text-slate-400 dark:text-slate-500" />
+          <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            尚未加载 DBC 数据库
+          </div>
+          <p className="max-w-md text-xs text-slate-600 dark:text-slate-300">
+            导入 Vector DBC 文件即可在监控表中实时解码物理值与枚举名称、订阅曲线绘图，并通过下方交互式面板按信号值组帧发送。
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              选择本地 .dbc 文件
+            </button>
+            <button
+              type="button"
+              onClick={() => loadDemoDbc(null)}
+              className="inline-flex items-center gap-1.5 rounded bg-teal-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-500"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              加载内置示例 DBC（匹配 Mock 流量）
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-[290px_1fr] divide-x divide-slate-300 dark:divide-slate-700">
+          {/* Left: Loaded DBs + Message List */}
+          <div className="flex min-h-0 flex-col bg-slate-50 dark:bg-[#171d29]">
+            {/* Loaded DB list */}
+            <div className="border-b border-slate-300 p-2 dark:border-slate-700">
+              <div className="mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                已加载数据库 ({dbcs.length})
+              </div>
+              <div className="flex max-h-28 flex-col gap-1 overflow-auto">
+                {dbcs.map((db) => (
+                  <div
+                    key={db.dbId}
+                    onClick={() => setSelectedDbId(db.dbId)}
+                    className={`flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 ${
+                      db.dbId === selectedDbId
+                        ? "border-teal-500 bg-teal-500/15"
+                        : "border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1c2331] dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-semibold text-slate-900 dark:text-white">
+                        {db.name}
+                      </div>
+                      <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                        {db.messages.length} 报文
+                      </div>
+                    </div>
+                    <select
+                      value={db.channel === null ? "all" : String(db.channel)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        setDbcChannel(
+                          db.dbId,
+                          e.target.value === "all" ? null : Number(e.target.value)
+                        )
+                      }
+                      className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] dark:border-slate-600 dark:bg-[#141923]"
+                    >
+                      <option value="all">ALL</option>
+                      <option value="0">CAN0</option>
+                      <option value="1">CAN1</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeDbc(db.dbId);
+                      }}
+                      className="rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-500"
+                      title="卸载此 DBC"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Message search */}
+            <div className="border-b border-slate-300 p-2 dark:border-slate-700">
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2 h-3 w-3 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="搜索报文名 / ID / 信号名..."
+                  value={msgSearch}
+                  onChange={(e) => setMsgSearch(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white py-1 pr-2 pl-6 text-xs outline-none focus:border-teal-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            {/* Message list */}
+            <div className="min-h-0 flex-1 overflow-auto p-1.5">
+              {filteredMessages.map((msg) => {
+                const key = `${msg.id}:${msg.isExtended ? 1 : 0}`;
+                const active =
+                  currentMsg &&
+                  currentMsg.id === msg.id &&
+                  currentMsg.isExtended === msg.isExtended;
+                return (
+                  <div
+                    key={key}
+                    onClick={() => setSelectedMsgKey(key)}
+                    className={`mb-1 cursor-pointer rounded border px-2 py-1.5 ${
+                      active
+                        ? "border-sky-500 bg-sky-500/15"
+                        : "border-transparent hover:bg-slate-200/70 dark:hover:bg-slate-800/80"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono-code font-bold text-sky-700 dark:text-sky-300">
+                        {formatMsgId(msg.id, msg.isExtended)}
+                      </span>
+                      <span className="truncate font-semibold text-slate-900 dark:text-white">
+                        {msg.name}
+                      </span>
+                      <span className="ml-auto flex items-center gap-1 text-[10px]">
+                        {msg.isFd && (
+                          <span className="rounded bg-violet-500/25 px-1 text-violet-800 dark:text-violet-200">
+                            FD
+                          </span>
+                        )}
+                        {msg.isExtended && (
+                          <span className="rounded bg-slate-500/20 px-1 text-slate-700 dark:text-slate-300">
+                            EXT
+                          </span>
+                        )}
+                        <span className="font-mono-code text-slate-600 dark:text-slate-300">
+                          {msg.dlc}B
+                        </span>
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-600 dark:text-slate-400">
+                      <span>TX: {msg.transmitter}</span>
+                      <span>{msg.signals.length} 个信号</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right: Signal Table & Interactive Signal Sender */}
+          <div className="flex min-h-0 flex-col">
+            {currentMsg && currentDb ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-slate-100/80 px-3 py-2 dark:border-slate-700 dark:bg-[#1c2331]">
+                  <span className="font-mono-code text-sm font-bold text-sky-700 dark:text-sky-300">
+                    {formatMsgId(currentMsg.id, currentMsg.isExtended)}
+                  </span>
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                    {currentMsg.name}
+                  </span>
+                  <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono-code text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                    DLC {currentMsg.dlc}B · {currentMsg.isFd ? "CAN-FD" : "CAN 2.0"} ·{" "}
+                    {currentMsg.isExtended ? "29-bit EXT" : "11-bit STD"}
+                  </span>
+                  {currentMsg.comment && (
+                    <span className="truncate text-[11px] text-slate-600 dark:text-slate-300">
+                      — {currentMsg.comment}
+                    </span>
+                  )}
+                </div>
+
+                {/* Signal Editor List */}
+                <div className="min-h-0 flex-1 overflow-auto p-3">
+                  <div className="space-y-2">
+                    {currentMsg.signals.map((sig) => {
+                      const val = sigValues[sig.name] ?? 0;
+                      const enumEntries = Object.entries(sig.valueTable);
+                      const hasRange =
+                        sig.max > sig.min && Number.isFinite(sig.min) && Number.isFinite(sig.max);
+                      const step = sig.factor > 0 ? sig.factor : 1;
+                      return (
+                        <div
+                          key={sig.name}
+                          className="rounded border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-[#1b2230]"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-teal-800 dark:text-teal-300">
+                              {sig.name}
+                            </span>
+                            {sig.isMuxSwitch && (
+                              <span className="rounded bg-amber-500/25 px-1 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                                MUX M
+                              </span>
+                            )}
+                            {sig.muxValue !== null && (
+                              <span className="rounded bg-indigo-500/25 px-1 text-[10px] font-bold text-indigo-800 dark:text-indigo-300">
+                                m{sig.muxValue}
+                              </span>
+                            )}
+                            <span className="font-mono-code text-[10px] text-slate-600 dark:text-slate-400">
+                              Bit {sig.startBit}|{sig.length}{" "}
+                              {sig.isBigEndian ? "Motorola(@0)" : "Intel(@1)"}{" "}
+                              {sig.isSigned ? "Signed" : "Unsigned"} · ×{sig.factor} + {sig.offset}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await quickAddDbcPlot({
+                                  msgId: currentMsg.id,
+                                  isExtended: currentMsg.isExtended,
+                                  msgName: currentMsg.name,
+                                  signalName: sig.name,
+                                  unit: sig.unit,
+                                  channel: currentDb.channel,
+                                });
+                                focusPanel("plot");
+                              }}
+                              className="ml-auto inline-flex items-center gap-1 rounded bg-sky-600/20 px-2 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-600 hover:text-white dark:text-sky-300"
+                            >
+                              <LineChart className="h-3 w-3" />
+                              订阅曲线
+                            </button>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                            {enumEntries.length > 0 && (
+                              <select
+                                value={String(Math.round(val))}
+                                onChange={(e) =>
+                                  setSigValues((prev) => ({
+                                    ...prev,
+                                    [sig.name]: Number(e.target.value),
+                                  }))
+                                }
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-[#141923]"
+                              >
+                                {enumEntries.map(([k, label]) => (
+                                  <option key={k} value={k}>
+                                    {k} — {label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
+                            <input
+                              type="number"
+                              step={step}
+                              value={Number.isFinite(val) ? val : 0}
+                              onChange={(e) =>
+                                setSigValues((prev) => ({
+                                  ...prev,
+                                  [sig.name]: Number(e.target.value),
+                                }))
+                              }
+                              className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-mono-code text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-white"
+                            />
+                            {sig.unit && (
+                              <span className="font-mono-code text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                {sig.unit}
+                              </span>
+                            )}
+
+                            {hasRange && (
+                              <div className="flex min-w-[160px] flex-1 items-center gap-2">
+                                <span className="font-mono-code text-[10px] text-slate-500 dark:text-slate-400">
+                                  {sig.min}
+                                </span>
+                                <input
+                                  type="range"
+                                  min={sig.min}
+                                  max={sig.max}
+                                  step={step}
+                                  value={Math.min(sig.max, Math.max(sig.min, val))}
+                                  onChange={(e) =>
+                                    setSigValues((prev) => ({
+                                      ...prev,
+                                      [sig.name]: Number(e.target.value),
+                                    }))
+                                  }
+                                  className="flex-1 accent-teal-500"
+                                />
+                                <span className="font-mono-code text-[10px] text-slate-500 dark:text-slate-400">
+                                  {sig.max}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Hex Preview + Send Controls */}
+                <div className="border-t border-slate-300 bg-slate-100 px-3 py-2 dark:border-slate-700 dark:bg-[#1b2230]">
+                  <div className="mb-2 flex items-center gap-2 font-mono-code text-[11px]">
+                    <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
+                      编码预览 ({encodedPreview?.data.length ?? currentMsg.dlc}B):
+                    </span>
+                    <span className="flex-1 select-text truncate rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-950 dark:border-slate-600 dark:bg-[#141923] dark:text-emerald-300">
+                      {encodedPreview
+                        ? encodedPreview.data
+                            .map((b) => b.toString(16).toUpperCase().padStart(2, "0"))
+                            .join(" ")
+                        : "--"}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={txChannel}
+                      onChange={(e) => setTxChannel(Number(e.target.value))}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-[#141923]"
+                    >
+                      <option value={0}>CAN0</option>
+                      <option value={1}>CAN1</option>
+                    </select>
+
+                    <label className="flex cursor-pointer items-center gap-1 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={txFd}
+                        onChange={(e) => {
+                          setTxFd(e.target.checked);
+                          if (!e.target.checked) setTxBrs(false);
+                        }}
+                        className="accent-violet-500"
+                      />
+                      CAN-FD
+                    </label>
+
+                    <label className="flex cursor-pointer items-center gap-1 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={txBrs}
+                        disabled={!txFd}
+                        onChange={(e) => setTxBrs(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      BRS
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={!status?.running}
+                      onClick={handleSendOnce}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                    >
+                      <Send className="h-3 w-3" />
+                      立即发送 1 帧
+                    </button>
+
+                    <div className="flex items-center gap-1 border-l border-slate-300 pl-2 dark:border-slate-600">
+                      <input
+                        type="number"
+                        min={5}
+                        max={60000}
+                        value={txPeriodMs}
+                        onChange={(e) => setTxPeriodMs(Math.max(5, Number(e.target.value)))}
+                        className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono-code text-xs dark:border-slate-600 dark:bg-[#141923]"
+                      />
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300">ms</span>
+                      <button
+                        type="button"
+                        onClick={handleAddPeriodic}
+                        className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500"
+                      >
+                        <Plus className="h-3 w-3" />
+                        加入周期发送
+                      </button>
+                    </div>
+
+                    {txToast && (
+                      <span className="ml-auto font-medium text-emerald-700 dark:text-emerald-300">
+                        {txToast}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-1 items-center justify-center text-slate-500">
+                请在左侧选择一条报文
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

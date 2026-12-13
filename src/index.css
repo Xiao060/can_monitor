@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@import "dockview/dist/styles/dockview.css";
+@import "uplot/dist/uPlot.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html:not(.dark) {
+    color-scheme: light;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+  }
+
+  /* Fix WebKitGTK native select/option contrast on Linux dark & light themes */
+  html.dark select,
+  html.dark option {
+    background-color: #1c2331;
+    color: #f1f5f9;
+  }
+
+  html:not(.dark) select,
+  html:not(.dark) option {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  .font-mono-code {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Compact engineering scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.38);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.65);
+}
+
+/* High-contrast dockview theme tuning */
+.dockview-theme-dark {
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tab-margin: 0px;
+  --dv-group-view-background-color: #141923;
+  --dv-tabs-and-actions-container-background-color: #1b2230;
+  --dv-activegroup-visiblepanel-tab-background-color: #253044;
+  --dv-activegroup-hiddenpanel-tab-background-color: #1b2230;
+  --dv-inactivegroup-visiblepanel-tab-background-color: #1e2636;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: #1b2230;
+  --dv-activegroup-visiblepanel-tab-color: #f8fafc;
+  --dv-activegroup-hiddenpanel-tab-color: #cbd5e1;
+  --dv-inactivegroup-visiblepanel-tab-color: #e2e8f0;
+  --dv-inactivegroup-hiddenpanel-tab-color: #cbd5e1;
+  --dv-separator-border: #334155;
+  --dv-tab-divider-color: #334155;
+}
+
+.dockview-theme-light {
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tab-margin: 0px;
+  --dv-group-view-background-color: #ffffff;
+  --dv-tabs-and-actions-container-background-color: #e2e8f0;
+  --dv-activegroup-visiblepanel-tab-background-color: #ffffff;
+  --dv-activegroup-hiddenpanel-tab-background-color: #e2e8f0;
+  --dv-inactivegroup-visiblepanel-tab-background-color: #f1f5f9;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: #e2e8f0;
+  --dv-activegroup-visiblepanel-tab-color: #0f172a;
+  --dv-activegroup-hiddenpanel-tab-color: #334155;
+  --dv-inactivegroup-visiblepanel-tab-color: #0f172a;
+  --dv-inactivegroup-hiddenpanel-tab-color: #334155;
+  --dv-separator-border: #cbd5e1;
+  --dv-tab-divider-color: #cbd5e1;
+}
+
+/* uPlot theme tweaks */
+.uplot {
+  font-family: var(--font-mono);
+}
+.u-legend {
+  display: none !important;
+}

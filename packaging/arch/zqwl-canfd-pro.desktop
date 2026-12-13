@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ZQWL CAN-FD Pro
+Comment=ZQWL-UCANFD-200U Dual-Channel CAN / CAN-FD Analyzer Workbench
+Exec=/usr/bin/zqwl-canfd-pro
+Icon=zqwl-canfd-pro
+Terminal=false
+Type=Application
+Categories=Development;Electronics;Engineering;
+Keywords=CAN;CAN-FD;UDS;CANopen;J1939;DBC;ZQWL;

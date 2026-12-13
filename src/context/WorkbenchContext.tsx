@@ -1,0 +1,615 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { canApi, isTauriRuntime } from "../api/canApi";
+import type {
+  CanChannelConfig,
+  DbcDatabase,
+  DeviceEntry,
+  LogFormat,
+  PeriodicTxTask,
+  PlotSeriesDef,
+  RecorderStatusDto,
+  SessionStatusDto,
+  StartChannelsRequest,
+  TriggerRule,
+} from "../types/can";
+
+export const PLOT_PALETTE = [
+  "#38bdf8", // sky
+  "#34d399", // emerald
+  "#fbbf24", // amber
+  "#f472b6", // pink
+  "#a78bfa", // violet
+  "#fb7185", // rose
+  "#22d3ee", // cyan
+  "#a3e635", // lime
+  "#fb923c", // orange
+  "#818cf8", // indigo
+];
+
+export const DEFAULT_CHANNEL_CONFIGS: [CanChannelConfig, CanChannelConfig] = [
+  {
+    channel: 0,
+    use_custom_baud: false,
+    arb_baud: "Kbps500",
+    data_baud: "Kbps2000",
+    arb_timing: { sjw: 0, tseg1: 14, tseg2: 3, brp: 6 },
+    data_timing: { sjw: 0, tseg1: 11, tseg2: 2, brp: 2 },
+    filter_master_enable: false,
+    reserved: [0, 0],
+  },
+  {
+    channel: 1,
+    use_custom_baud: false,
+    arb_baud: "Kbps500",
+    data_baud: "Kbps2000",
+    arb_timing: { sjw: 0, tseg1: 14, tseg2: 3, brp: 6 },
+    data_timing: { sjw: 0, tseg1: 11, tseg2: 2, brp: 2 },
+    filter_master_enable: false,
+    reserved: [0, 0],
+  },
+];
+
+const PREFS_STORAGE_KEY = "zqwl-workspace-prefs-v1";
+
+interface SavedPrefs {
+  draftConfigs?: [CanChannelConfig, CanChannelConfig];
+  enabledChannels?: [boolean, boolean];
+  periodicTasks?: PeriodicTxTask[];
+  triggerRules?: TriggerRule[];
+  autoReconnect?: boolean;
+}
+
+function loadSavedPrefs(): SavedPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as SavedPrefs;
+  } catch {
+    return {};
+  }
+}
+
+interface WorkbenchContextValue {
+  status: SessionStatusDto | null;
+  devices: DeviceEntry[];
+  draftConfigs: [CanChannelConfig, CanChannelConfig];
+  setDraftConfigs: React.Dispatch<React.SetStateAction<[CanChannelConfig, CanChannelConfig]>>;
+  enabledChannels: [boolean, boolean];
+  setEnabledChannels: React.Dispatch<React.SetStateAction<[boolean, boolean]>>;
+  saveToFlash: boolean;
+  setSaveToFlash: React.Dispatch<React.SetStateAction<boolean>>;
+  autoReconnect: boolean;
+  setAutoReconnect: React.Dispatch<React.SetStateAction<boolean>>;
+  reconnecting: boolean;
+  periodicTasks: PeriodicTxTask[];
+  updatePeriodicTasks: (tasks: PeriodicTxTask[]) => Promise<void>;
+  triggerRules: TriggerRule[];
+  updateTriggerRules: (rules: TriggerRule[]) => Promise<void>;
+  refreshTriggerRules: () => Promise<void>;
+  theme: "dark" | "light";
+  toggleTheme: () => void;
+  autoScroll: boolean;
+  setAutoScroll: React.Dispatch<React.SetStateAction<boolean>>;
+  paused: boolean;
+  setPaused: React.Dispatch<React.SetStateAction<boolean>>;
+  busy: boolean;
+  errorMsg: string | null;
+  setErrorMsg: (msg: string | null) => void;
+  refreshDevices: () => Promise<DeviceEntry[]>;
+  connect: (portName: string) => Promise<void>;
+  disconnect: () => Promise<void>;
+  startChannels: (req?: StartChannelsRequest) => Promise<void>;
+  stopChannels: () => Promise<void>;
+  clearTrace: () => Promise<void>;
+  setMockTraffic: (fps: number) => Promise<void>;
+  // Phase 3 shared state
+  dbcs: DbcDatabase[];
+  refreshDbcs: () => Promise<void>;
+  loadDemoDbc: (channel?: number | null) => Promise<void>;
+  loadDbcText: (name: string, channel: number | null, content: string) => Promise<void>;
+  removeDbc: (dbId: string) => Promise<void>;
+  setDbcChannel: (dbId: string, channel: number | null) => Promise<void>;
+  plotSeries: PlotSeriesDef[];
+  refreshPlotSeries: () => Promise<void>;
+  addPlotSeries: (def: PlotSeriesDef) => Promise<void>;
+  removePlotSeries: (seriesId: string) => Promise<void>;
+  quickAddDbcPlot: (opts: {
+    msgId: number;
+    isExtended: boolean;
+    msgName: string;
+    signalName: string;
+    unit: string;
+    channel?: number | null;
+  }) => Promise<void>;
+  recorder: RecorderStatusDto | null;
+  startRecording: (path: string | null, format: LogFormat) => Promise<RecorderStatusDto | null>;
+  stopRecording: () => Promise<RecorderStatusDto | null>;
+  focusPanel: (panelId: string) => void;
+}
+
+const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
+
+export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
+  const initialPrefs = useRef<SavedPrefs | null>(null);
+  if (initialPrefs.current === null) {
+    initialPrefs.current = loadSavedPrefs();
+  }
+
+  const [status, setStatus] = useState<SessionStatusDto | null>(null);
+  const [devices, setDevices] = useState<DeviceEntry[]>([]);
+  const [draftConfigs, setDraftConfigs] = useState<[CanChannelConfig, CanChannelConfig]>(
+    () => initialPrefs.current?.draftConfigs ?? DEFAULT_CHANNEL_CONFIGS
+  );
+  const [enabledChannels, setEnabledChannels] = useState<[boolean, boolean]>(
+    () => initialPrefs.current?.enabledChannels ?? [true, true]
+  );
+  const [saveToFlash, setSaveToFlash] = useState(false);
+  const [autoReconnect, setAutoReconnect] = useState(
+    () => initialPrefs.current?.autoReconnect ?? true
+  );
+  const [reconnecting, setReconnecting] = useState(false);
+  const [periodicTasks, setPeriodicTasks] = useState<PeriodicTxTask[]>(
+    () => initialPrefs.current?.periodicTasks ?? []
+  );
+  const [triggerRules, setTriggerRules] = useState<TriggerRule[]>(
+    () => initialPrefs.current?.triggerRules ?? []
+  );
+
+  // Track last connected real device for USB hotplug auto-reconnect
+  const lastRealDeviceRef = useRef<{ portName: string; wasRunning: boolean } | null>(null);
+  const manualDisconnectRef = useRef(false);
+  const [theme, setTheme] = useState<"dark" | "light">(() =>
+    localStorage.getItem("zqwl-theme") === "light" ? "light" : "dark"
+  );
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dbcs, setDbcs] = useState<DbcDatabase[]>([]);
+  const [plotSeries, setPlotSeries] = useState<PlotSeriesDef[]>([]);
+  const [recorder, setRecorder] = useState<RecorderStatusDto | null>(null);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    if (theme === "dark") {
+      html.classList.add("dark");
+    } else {
+      html.classList.remove("dark");
+    }
+    localStorage.setItem("zqwl-theme", theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
+
+  const refreshDevices = useCallback(async () => {
+    if (!isTauriRuntime()) return [];
+    try {
+      const list = await canApi.scanDevices();
+      setDevices(list);
+      return list;
+    } catch (e) {
+      setErrorMsg(String(e));
+      return [];
+    }
+  }, []);
+
+  const connect = useCallback(async (portName: string) => {
+    manualDisconnectRef.current = false;
+    setReconnecting(false);
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const st = await canApi.connectDevice(portName);
+      setStatus(st);
+      if (st.channelConfigs.length >= 2) {
+        setDraftConfigs([st.channelConfigs[0], st.channelConfigs[1]]);
+      }
+      if (!st.isMock && st.portName) {
+        lastRealDeviceRef.current = { portName: st.portName, wasRunning: false };
+      } else {
+        lastRealDeviceRef.current = null;
+      }
+      // Restore saved periodic tasks & trigger rules onto newly connected session
+      if (periodicTasks.length > 0) {
+        canApi.setPeriodicTasks(periodicTasks).catch(() => {});
+      }
+      if (triggerRules.length > 0) {
+        canApi.setTriggerRules(triggerRules).catch(() => {});
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [periodicTasks, triggerRules]);
+
+  const disconnect = useCallback(async () => {
+    manualDisconnectRef.current = true;
+    lastRealDeviceRef.current = null;
+    setReconnecting(false);
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const st = await canApi.disconnectDevice();
+      setStatus(st);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const startChannels = useCallback(
+    async (overrideReq?: StartChannelsRequest) => {
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        const req: StartChannelsRequest = overrideReq ?? {
+          channels: draftConfigs,
+          enabled: enabledChannels,
+          saveToFlash,
+        };
+        const st = await canApi.configureAndStart(req);
+        setStatus(st);
+        if (lastRealDeviceRef.current) {
+          lastRealDeviceRef.current.wasRunning = true;
+        }
+      } catch (e) {
+        setErrorMsg(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [draftConfigs, enabledChannels, saveToFlash]
+  );
+
+  const stopChannels = useCallback(async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const st = await canApi.stopChannels();
+      setStatus(st);
+      if (lastRealDeviceRef.current) {
+        lastRealDeviceRef.current.wasRunning = false;
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const clearTrace = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const st = await canApi.clearTrace();
+      setStatus(st);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const setMockTraffic = useCallback(async (fps: number) => {
+    try {
+      const st = await canApi.setMockTraffic(fps);
+      setStatus(st);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const updatePeriodicTasks = useCallback(async (tasks: PeriodicTxTask[]) => {
+    setPeriodicTasks(tasks);
+    if (!isTauriRuntime()) return;
+    try {
+      await canApi.setPeriodicTasks(tasks);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const updateTriggerRules = useCallback(async (rules: TriggerRule[]) => {
+    setTriggerRules(rules);
+    if (!isTauriRuntime()) return;
+    try {
+      const synced = await canApi.setTriggerRules(rules);
+      setTriggerRules(synced);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const refreshTriggerRules = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const list = await canApi.getTriggerRules();
+      setTriggerRules(list);
+    } catch {
+      // Ignore transient poll error
+    }
+  }, []);
+
+  const focusPanel = useCallback((panelId: string) => {
+    window.dispatchEvent(new CustomEvent("zqwl:focus-panel", { detail: panelId }));
+  }, []);
+
+  const refreshDbcs = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      setDbcs(await canApi.listDbcs());
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const loadDemoDbc = useCallback(async (channel: number | null = null) => {
+    setErrorMsg(null);
+    try {
+      setDbcs(await canApi.loadDemoDbc(channel));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const loadDbcText = useCallback(
+    async (name: string, channel: number | null, content: string) => {
+      setErrorMsg(null);
+      try {
+        setDbcs(await canApi.loadDbcText(name, channel, content));
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    []
+  );
+
+  const removeDbc = useCallback(async (dbId: string) => {
+    try {
+      setDbcs(await canApi.removeDbc(dbId));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const setDbcChannel = useCallback(async (dbId: string, channel: number | null) => {
+    try {
+      setDbcs(await canApi.setDbcChannel(dbId, channel));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const refreshPlotSeries = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      setPlotSeries(await canApi.listPlotSeries());
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const addPlotSeries = useCallback(async (def: PlotSeriesDef) => {
+    setErrorMsg(null);
+    try {
+      setPlotSeries(await canApi.addPlotSeries(def));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const removePlotSeries = useCallback(async (seriesId: string) => {
+    try {
+      setPlotSeries(await canApi.removePlotSeries(seriesId));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, []);
+
+  const quickAddDbcPlot = useCallback(
+    async (opts: {
+      msgId: number;
+      isExtended: boolean;
+      msgName: string;
+      signalName: string;
+      unit: string;
+      channel?: number | null;
+    }) => {
+      const seriesId = `dbc:${opts.msgId.toString(16)}:${opts.signalName}`;
+      const color = PLOT_PALETTE[plotSeries.length % PLOT_PALETTE.length];
+      await addPlotSeries({
+        seriesId,
+        label: `${opts.msgName}.${opts.signalName}`,
+        color,
+        unit: opts.unit,
+        channel: opts.channel ?? null,
+        msgId: opts.msgId,
+        isExtended: opts.isExtended,
+        source: { kind: "dbcSignal", signalName: opts.signalName },
+      });
+    },
+    [addPlotSeries, plotSeries.length]
+  );
+
+  const startRecording = useCallback(async (path: string | null, format: LogFormat) => {
+    setErrorMsg(null);
+    try {
+      const st = await canApi.startRecording(path, format);
+      setRecorder(st);
+      return st;
+    } catch (e) {
+      setErrorMsg(String(e));
+      return null;
+    }
+  }, []);
+
+  const stopRecording = useCallback(async () => {
+    try {
+      const st = await canApi.stopRecording();
+      setRecorder(st);
+      return st;
+    } catch (e) {
+      setErrorMsg(String(e));
+      return null;
+    }
+  }, []);
+
+  // Persist workspace preferences cleanly
+  useEffect(() => {
+    try {
+      const prefs: SavedPrefs = {
+        draftConfigs,
+        enabledChannels,
+        periodicTasks,
+        triggerRules,
+        autoReconnect,
+      };
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [draftConfigs, enabledChannels, periodicTasks, triggerRules, autoReconnect]);
+
+  // USB hotplug auto-reconnect loop after unexpected disconnect
+  useEffect(() => {
+    if (!isTauriRuntime() || !autoReconnect || manualDisconnectRef.current) {
+      setReconnecting(false);
+      return;
+    }
+    const target = lastRealDeviceRef.current;
+    if (!target || status?.connected) {
+      setReconnecting(false);
+      return;
+    }
+    setReconnecting(true);
+    let active = true;
+    const timer = window.setInterval(async () => {
+      if (!active) return;
+      try {
+        const list = await canApi.scanDevices();
+        setDevices(list);
+        const match =
+          list.find((d) => !d.isMock && d.portName === target.portName) ??
+          list.find((d) => !d.isMock);
+        if (match && active) {
+          const st = await canApi.connectDevice(match.portName);
+          setStatus(st);
+          if (st.connected) {
+            lastRealDeviceRef.current = { portName: match.portName, wasRunning: target.wasRunning };
+            setReconnecting(false);
+            setErrorMsg(null);
+            if (target.wasRunning) {
+              const started = await canApi.configureAndStart({
+                channels: draftConfigs,
+                enabled: enabledChannels,
+                saveToFlash: false,
+              });
+              setStatus(started);
+            }
+          }
+        }
+      } catch {
+        // Keep waiting until device finishes re-enumerating
+      }
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [autoReconnect, status?.connected, draftConfigs, enabledChannels]);
+
+  // Initial scan on mount
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    refreshDevices();
+    refreshDbcs();
+    refreshPlotSeries();
+    canApi.getStatus().then(setStatus).catch(() => {});
+    canApi.getRecorderStatus().then(setRecorder).catch(() => {});
+  }, [refreshDevices, refreshDbcs, refreshPlotSeries]);
+
+  // Poll status smoothly (250ms while running, 1000ms idle)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const intervalMs = status?.running || recorder?.active ? 250 : 1000;
+    const timer = window.setInterval(async () => {
+      try {
+        const [st, rec] = await Promise.all([
+          canApi.getStatus(),
+          canApi.getRecorderStatus(),
+        ]);
+        setStatus(st);
+        setRecorder(rec);
+        if (st.lastError) {
+          setErrorMsg(st.lastError);
+        }
+      } catch {
+        // Ignore transient poll errors during shutdown
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [status?.running, recorder?.active]);
+
+  return (
+    <WorkbenchContext.Provider
+      value={{
+        status,
+        devices,
+        draftConfigs,
+        setDraftConfigs,
+        enabledChannels,
+        setEnabledChannels,
+        saveToFlash,
+        setSaveToFlash,
+        autoReconnect,
+        setAutoReconnect,
+        reconnecting,
+        periodicTasks,
+        updatePeriodicTasks,
+        triggerRules,
+        updateTriggerRules,
+        refreshTriggerRules,
+        theme,
+        toggleTheme,
+        autoScroll,
+        setAutoScroll,
+        paused,
+        setPaused,
+        busy,
+        errorMsg,
+        setErrorMsg,
+        refreshDevices,
+        connect,
+        disconnect,
+        startChannels,
+        stopChannels,
+        clearTrace,
+        setMockTraffic,
+        dbcs,
+        refreshDbcs,
+        loadDemoDbc,
+        loadDbcText,
+        removeDbc,
+        setDbcChannel,
+        plotSeries,
+        refreshPlotSeries,
+        addPlotSeries,
+        removePlotSeries,
+        quickAddDbcPlot,
+        recorder,
+        startRecording,
+        stopRecording,
+        focusPanel,
+      }}
+    >
+      {children}
+    </WorkbenchContext.Provider>
+  );
+}
+
+export function useWorkbench(): WorkbenchContextValue {
+  const ctx = useContext(WorkbenchContext);
+  if (!ctx) throw new Error("useWorkbench must be used inside WorkbenchProvider");
+  return ctx;
+}
