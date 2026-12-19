@@ -15,5 +15,5 @@ fn main() {
         }
     }
 
-    zqwl_canfd_pro_lib::run();
+    can_monitor_lib::run();
 }

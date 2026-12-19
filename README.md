@@ -1,6 +1,6 @@
-# ZQWL CAN-FD Pro (`v1.0.0`)
+# CAN Monitor (`v1.0.0`)
 
-面向智嵌物联 **ZQWL-UCANFD-200U**（及同系列 1/2/4 通道 USB 转 CAN/CAN-FD 分析仪）、**同星智能 TOSUN TSMaster**（TC1011/TC1014/TC1016/TC1026/TC1034 等 1/2/4 通道 CAN/CAN-FD 硬件）、**PEAK-System PCAN-USB / PCAN-USB FD** 以及任意 **Linux SocketCAN** 设备的跨平台高性能桌面上位机。采用 **Rust + Tauri v2 + React 19 + dockview + uPlot** 架构，原生支持 **Linux** 与 **Windows**，功能全面对标 ZCANPRO 并内置 **UDS（全部 27 项服务）/ CANopen / SAE J1939** 三大高层协议。
+面向多品牌 CAN / CAN-FD 分析仪的跨平台高性能桌面上位机，原生支持 **同星智能 TOSUN TSMaster**（TC1011/TC1014/TC1016/TC1026/TC1034 等 1/2/4 通道 CAN/CAN-FD 硬件，内置纯 Rust USB HID 驱动零外部库开箱即用）、**PEAK-System PCAN-USB / PCAN-USB FD**、任意 **Linux SocketCAN** 设备以及 **智嵌物联 ZQWL-UCANFD** 系列分析仪。采用 **Rust + Tauri v2 + React 19 + dockview + uPlot** 架构，原生支持 **Linux** 与 **Windows**，功能全面对标 ZCANPRO 并内置 **UDS（全部 27 项服务）/ CANopen / SAE J1939** 三大高层协议。
 
 ---
 
@@ -17,9 +17,9 @@
 - **DBC 数据库与交互发送**：系统原生文件对话框导入 `.dbc`（自动识别 **UTF-8 / UTF-16 / GB18030(GBK)** 编码，兼容老版 Windows 中文注释）、Intel/Motorola/有符号/浮点/Multiplexer `M/mN`/`VAL_` 枚举/CAN-FD 64B 全解析、滚动/合并双视图行内解码及交互式物理量滑块打包发帧（内置示例 DBC）。
 - **实时信号曲线（uPlot）**：支持最多 16 路 DBC 信号或无 DBC 原始 Bit 切片、左右独立双 Y 轴（`Y1`/`Y2`）、Min-Max 峰谷降采样、双游标 `ΔT / ΔY` 测量，并通过原生保存对话框导出 PNG 与 CSV。
 - **流式录制与倍速回放**：原生保存/打开对话框支持 Vector `.asc`、`.csv`、二进制 `.zlog` 一键录放；独立 I/O 线程无阻塞落盘，支持 `0.1x–10x` / 极速 `0x` 离线注入监控与曲线或受控重放至物理总线。
-- **无头 CLI + MCP Server + GUI 共享本机 API (`zqwl-probe` & `127.0.0.1:17921`)**：
-  - **无窗口独立运行**：纯 Rust 无 GUI 依赖（~2.3 MB，不依赖 GTK/WebKit），支持脚本抓包/离线日志分析与标准 `stdio` MCP（14 个工具）。
-  - **开着窗口共享串口**：桌面端启动后自动在仅本机 `127.0.0.1:17921` 提供带随机令牌与防 CSRF 保护的 HTTP/JSON & MCP RPC 接口；`zqwl-probe mcp` 与 CLI 自动发现并透明共享桌面端的实时串口会话与 DBC，无需断开窗口即可让本机 AI 边看边分析。
+- **无头 CLI + MCP Server + GUI 共享本机 API (`can_monitor_cli` & `127.0.0.1:17921`)**：
+  - **无窗口独立运行**：纯 Rust 无 GUI 依赖（~3 MB，不依赖 GTK/WebKit），支持脚本抓包/离线日志分析与标准 `stdio` MCP（14 个工具）。
+  - **开着窗口共享串口**：桌面端启动后自动在仅本机 `127.0.0.1:17921` 提供带随机令牌与防 CSRF 保护的 HTTP/JSON & MCP RPC 接口；`can_monitor_cli mcp` 与 CLI 自动发现并透明共享桌面端的实时会话与 DBC，无需断开窗口即可让本机 AI 边看边分析。
 - **三大高层协议**：
   - **UDS 诊断**：完整覆盖 **ISO 14229-1 (2013/2020) 全部 27 项标准服务**（`0x10-0x87` 按 6 大功能组分类的 ZCANPRO 风格服务树与结构化参数表单）、物理/功能寻址（`0x7DF`）、ISO-TP（8B CAN & 64B CAN-FD 填充/逃逸单帧/32-bit 首帧/`NRC 0x78` 等待/BS·STmin·P2·P2* 配置）、13 项子功能抑制正响应位、全量中英文 NRC 字典（含 2020 认证码）、`0x19` 全 28 项 DTC 子功能解析、`0x27` 任意安全级别自动算 Key、`0x3E 80` 自动保活、诊断序列脚本及支持全 27 项服务的内置模拟 ECU。
   - **CANopen**：COB-ID 自动分类、在线节点与心跳周期监控、EDS/DCF 导入（内置 CiA 402 示例）、NMT/SYNC 控制、SDO 快速与分段读写。
@@ -46,7 +46,7 @@ npm run tauri dev
 ```
 
 ### 3. 生产构建与打包
-- **快速编译独立 Release 二进制**（输出至 `target/release/zqwl-canfd-pro`）：
+- **快速编译独立 Release 二进制**（输出至 `target/release/can_monitor`）：
   ```bash
   npm run build:bin
   ```
@@ -58,10 +58,10 @@ npm run tauri dev
   ```bash
   cd packaging/arch && makepkg -si
   ```
-- **无头 CLI / MCP Server (`zqwl-probe`)**：
+- **无头 CLI / MCP Server (`can_monitor_cli`)**：
   ```bash
-  cargo build --release -p zqwl-cli
-  # 输出至 target/release/zqwl-probe（无 GUI 依赖）
+  cargo build --release -p can_monitor_cli
+  # 输出至 target/release/can_monitor_cli（无 GUI 依赖）
   ```
 
 ---
@@ -69,44 +69,44 @@ npm run tauri dev
 ## 无头 CLI、本机 AI (MCP Server) 与 GUI 共享串口 API
 
 支持两种无缝切换的模式：
-1. **桌面窗口未打开**：`zqwl-probe` 直接独占串口（或分析离线 `.asc/.csv/.zlog`）完成无头抓包、解码、发帧、UDS/CANopen 诊断。
-2. **桌面窗口已打开**：桌面端自动在 `127.0.0.1:17921`（冲突时自动顺延空闲端口）启动本机共享 API，状态栏右下角显示 **`API :17921`**（点击可查看/复制 URL、随机 Token 与 `curl` 示例）。`zqwl-probe mcp`（默认自动模式）以及 `capture` / `send` / `uds` / `sdo` 会**自动发现并共享桌面端的实时串口与 DBC**，不再产生串口占用冲突；也可传 `--gui` 强制共享或 `--standalone` 强制独立运行，或通过 `ZQWL_API_DISABLE=1` 关闭桌面端本机 API。
+1. **桌面窗口未打开**：`can_monitor_cli` 直接独占硬件（或分析离线 `.asc/.csv/.zlog`）完成无头抓包、解码、发帧、UDS/CANopen 诊断。
+2. **桌面窗口已打开**：桌面端自动在 `127.0.0.1:17921`（冲突时自动顺延空闲端口）启动本机共享 API，状态栏右下角显示 **`API :17921`**（点击可查看/复制 URL、随机 Token 与 `curl` 示例）。`can_monitor_cli mcp`（默认自动模式）以及 `capture` / `send` / `uds` / `sdo` 会**自动发现并共享桌面端的实时会话与 DBC**，不再产生设备占用冲突；也可传 `--gui` 强制共享或 `--standalone` 强制独立运行，或通过 `CAN_MONITOR_API_DISABLE=1` 关闭桌面端本机 API。
 
 ### 常用无头 CLI & GUI 共享命令
 
 ```bash
 # 1. 查看正在运行的桌面端本机 API 地址、Token 与 curl 示例
-./target/release/zqwl-probe api-info
+./target/release/can_monitor_cli api-info
 
 # 2. 查看桌面端实时连接状态、帧数与已加载 DBC
-./target/release/zqwl-probe status --json
+./target/release/can_monitor_cli status --json
 
-# 3. 扫描已连接的 CAN/CAN-FD 分析仪（ZQWL / TSMaster / SocketCAN / PCAN，输出 JSON）
-./target/release/zqwl-probe scan --json
+# 3. 扫描已连接的 CAN/CAN-FD 分析仪（TSMaster / PCAN / SocketCAN / ZQWL，输出 JSON）
+./target/release/can_monitor_cli scan --json
 
-# 4. 实时抓包 3 秒并输出 AI 摘要 JSON（窗口已连接时自动共享窗口串口，否则直连硬件）
-./target/release/zqwl-probe capture --arb 500k --data 2000k --seconds 3 \
+# 4. 实时抓包 3 秒并输出 AI 摘要 JSON（窗口已连接时自动共享窗口会话，否则直连硬件）
+./target/release/can_monitor_cli capture --arb 500k --data 2000k --seconds 3 \
   --dbc motor.dbc --save capture.asc --json
 
 # 5. 离线分析已有 .asc / .csv / .zlog 日志（无需硬件）
-./target/release/zqwl-probe analyze capture.asc --dbc motor.dbc --json
+./target/release/can_monitor_cli analyze capture.asc --dbc motor.dbc --json
 
 # 6. 按原始 ID 或按 DBC 物理信号打包发帧，并可选等待应答
-./target/release/zqwl-probe send --ch 0 --id 0x100 --payload "11 22 33 44" --listen-ms 200 --json
-./target/release/zqwl-probe send --demo-dbc --msg VCU_DriveCmd \
+./target/release/can_monitor_cli send --ch 0 --id 0x100 --payload "11 22 33 44" --listen-ms 200 --json
+./target/release/can_monitor_cli send --demo-dbc --msg VCU_DriveCmd \
   --sig MotorSpeedRpm=3000 --sig MotorTorqueNm=50 --sig DriveMode=1 --json
 
 # 7. 执行 UDS 诊断序列（支持 --fd --brs；不接硬件时可加 --virtual-ecu 测试）
-./target/release/zqwl-probe uds --tx-id 0x7E0 --rx-id 0x7E8 \
+./target/release/can_monitor_cli uds --tx-id 0x7E0 --rx-id 0x7E8 \
   --req "10 03" --req "22 F1 90" --req "19 02 FF" --json
 
 # 8. 执行 CANopen SDO 读写
-./target/release/zqwl-probe sdo --node 1 --index 0x1008 --sub 0 --json
+./target/release/can_monitor_cli sdo --node 1 --index 0x1008 --sub 0 --json
 ```
 
-### 直连桌面端本机 HTTP/JSON API（与 GUI 共享串口）
+### 直连桌面端本机 HTTP/JSON API（与 GUI 共享会话）
 
-桌面端仅监听 `127.0.0.1`，拒绝任何含 `Origin` 头的浏览器跨站请求（防 CSRF），并通过单次启动随机 Token 鉴权（自动写入用户私有 `0600` 发现文件 `$XDG_RUNTIME_DIR/zqwl-canfd-api.json` 或 `%LOCALAPPDATA%\zqwl-canfd-pro\local-api.json`）：
+桌面端仅监听 `127.0.0.1`，拒绝任何含 `Origin` 头的浏览器跨站请求（防 CSRF），并通过单次启动随机 Token 鉴权（自动写入用户私有 `0600` 发现文件 `$XDG_RUNTIME_DIR/can-monitor-api.json` 或 `%LOCALAPPDATA%\can_monitor\local-api.json`）：
 
 | 端点 | 说明 |
 | :--- | :--- |
@@ -124,8 +124,8 @@ npm run tauri dev
 ```json
 {
   "mcpServers": {
-    "zqwl-canfd": {
-      "command": "/path/to/ZQWL/target/release/zqwl-probe",
+    "can_monitor": {
+      "command": "/path/to/can_monitor/target/release/can_monitor_cli",
       "args": ["mcp"]
     }
   }
@@ -150,10 +150,10 @@ npm run tauri dev
 
 ## 仓库结构
 
-- `crates/zqwl-core`：无 UI 核心类型、波特率求解器、`FrameStore`（环形缓冲/合并/过滤/统计）
-- `crates/zqwl-driver`：ZQWL 二进制通讯协议、跨平台串口驱动、`CanSession`、`PlotStore`、`ReplayEngine`、`ProtoHub`
-- `crates/zqwl-dbc`：Vector `.dbc` 解析与 Intel/Motorola/Mux 编解码引擎
-- `crates/zqwl-log`：`.asc` / `.csv` / `.zlog` 流式录制与日志加载
-- `crates/zqwl-proto`：UDS (ISO-TP + 14229)、CANopen (CiA 301/302 + EDS)、SAE J1939 引擎
-- `crates/zqwl-cli`：无头 CLI 与标准 `stdio` MCP Server (`zqwl-probe`)，支持硬件探测、抓包/离线日志 AI 摘要、DBC/UDS/CANopen 自动化与 CAN0↔CAN1 压测
+- `crates/can_monitor_core`：无 UI 核心类型、波特率求解器、`FrameStore`（环形缓冲/合并/过滤/统计）
+- `crates/can_monitor_driver`：多品牌硬件驱动（TOSUN TSMaster 原生 USB HID + `libTSCAN` 兜底、Linux SocketCAN、Windows PCANBasic、ZQWL 串口二进制协议）、`CanSession`、`PlotStore`、`ReplayEngine`、`ProtoHub`
+- `crates/can_monitor_dbc`：Vector `.dbc` 解析与 Intel/Motorola/Mux 编解码引擎
+- `crates/can_monitor_log`：`.asc` / `.csv` / `.zlog` 流式录制与日志加载
+- `crates/can_monitor_proto`：UDS (ISO-TP + 14229)、CANopen (CiA 301/302 + EDS)、SAE J1939 引擎
+- `crates/can_monitor_cli`：无头 CLI 与标准 `stdio` MCP Server (`can_monitor_cli`)，支持硬件探测、抓包/离线日志 AI 摘要、DBC/UDS/CANopen 自动化与 CAN0↔CAN1 压测
 - `src-tauri` & `src`：Tauri v2 桌面宿主机与 React 19 + TypeScript 前端工作台

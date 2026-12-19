@@ -36,14 +36,14 @@ Tauri/Web 前端在 CAN-FD 场景下最大的工程风险是 **高帧率 IPC 阻
         │
         ▼ (独立 OS 高优先级串口读写线程: 64KB 缓冲, POSIX raw / Win32 COM)
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ crates/zqwl-driver (USB VID:PID 扫描 · 热插拔重连 · 协议字节流状态机)         │
+│ crates/can_monitor_driver (USB VID:PID 扫描 · 热插拔重连 · 协议字节流状态机)         │
 │   - 22B 配置帧 (0x49 0x3B ... 0x45 0x2E)                                     │
 │   - 0x5A CAN/CAN-FD 收发帧 & 0xFF/0xFE 心跳帧 · 粘包/断包同步恢复            │
 └─────────────────────────────────────────────────────────────────────────────┘
         │ 紧凑定长 CanFrame (~96B) 经有界无锁队列 (crossbeam-channel) 分发
         ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ crates/zqwl-core (零 UI 依赖内核引擎)                                        │
+│ crates/can_monitor_core (零 UI 依赖内核引擎)                                        │
 │   ├─► FrameStore       : 分块紧凑内存仓库 (百万帧 ~96MB, 支持增量索引过滤)    │
 │   ├─► MergeAggregator  : 按 (通道+ID+类型) 原地聚合, 计算 Δt 与 64B 变化掩码  │
 │   ├─► TxScheduler      : 独立高精度周期发送线程 (monotonic 时钟防漂移)        │
@@ -54,7 +54,7 @@ Tauri/Web 前端在 CAN-FD 场景下最大的工程风险是 **高帧率 IPC 阻
         │                                     │
         ▼                                     ▼
 ┌─────────────────────────────────┐   ┌───────────────────────────────────────┐
-│ crates/zqwl-dbc & zqwl-proto    │   │ src-tauri (Tauri v2 IPC 桥接层)        │
+│ crates/can_monitor_dbc & can_monitor_proto    │   │ src-tauri (Tauri v2 IPC 桥接层)        │
 │  - DBC 多通道解析/信号反向打包   │◄─►│  1. Typed Commands (tauri-specta 生成) │
 │  - UDS (ISO-TP 8B/64B + 14229)  │   │  2. 视口分页拉取 (仅返回可见 ~100 行)  │
 │  - CANopen (NMT/PDO/SDO/EDS)    │   │  3. 30Hz 差量 Merge & 状态快照         │
@@ -95,7 +95,7 @@ Tauri/Web 前端在 CAN-FD 场景下最大的工程风险是 **高帧率 IPC 阻
 | **统计与负载监控** | 通道利用率、帧统计、错帧统计、Bus-Off 提示 | 按 CAN 2.0 与 CAN-FD 双速率位时间及位填充估算负载率；提供活跃 ID 频次排行与错误趋势 |
 | **录制与离线回放** | 报文保存、离线加载回放 | 独立后台流式落盘支持 Vector `.asc`（与 CANoe/ZCANPRO 互通）、`.csv` 及高速 `.zlog`；支持 `0.1x ~ 10x` 倍速离线复盘或受控重放到真实物理总线 |
 
-### 4.2 三大高层协议深度设计（`crates/zqwl-proto`）
+### 4.2 三大高层协议深度设计（`crates/can_monitor_proto`）
 
 1. **UDS 诊断视图（ISO 15765-2 + ISO 14229-1）**：
    - **ISO-TP 传输层**：完整状态机支持单帧（SF）、首帧（FF，含 >4095B 扩展长度）、连续帧（CF）、流控帧（FC，可配 BS/STmin/N_As/N_Bs/N_Cr），原生兼容 **8B CAN 与 64B CAN-FD**（自动补齐 CAN_DL 填充字节与 BRS 控制）。
@@ -119,17 +119,17 @@ ZQWL/
 ├── docs/
 │   ├── protocol/                      # 放置官方《ZQWL-USBCANFD 二次开发通讯协议》PDF / SDK
 │   ├── protocol_spec_verified.md      # 核对后的二进制帧字段速查文档
-│   └── udev/99-zqwl-canfd.rules       # Linux udev 免 sudo 权限与固定设备别名规则
+│   └── udev/99-can-monitor.rules       # Linux udev 免 sudo 权限与固定设备别名规则
 ├── crates/
-│   ├── zqwl-core/                     # 零 UI 依赖：CanFrame / FrameStore / Merge / Filter / Stats / TxScheduler
-│   ├── zqwl-driver/                   # ZQWL 协议状态机 / serialport 跨平台驱动 / MockVirtualCanDriver / 可选 SocketCAN
-│   ├── zqwl-dbc/                      # .dbc 解析 / Intel&Motorola&Mux 编解码 / 信号反向打包
-│   ├── zqwl-log/                      # .asc / .csv / .zlog 后台流式录制与精确倍速回放
-│   ├── zqwl-proto/                    # 三大高层协议引擎
+│   ├── can_monitor_core/                     # 零 UI 依赖：CanFrame / FrameStore / Merge / Filter / Stats / TxScheduler
+│   ├── can_monitor_driver/                   # ZQWL 协议状态机 / serialport 跨平台驱动 / MockVirtualCanDriver / 可选 SocketCAN
+│   ├── can_monitor_dbc/                      # .dbc 解析 / Intel&Motorola&Mux 编解码 / 信号反向打包
+│   ├── can_monitor_log/                      # .asc / .csv / .zlog 后台流式录制与精确倍速回放
+│   ├── can_monitor_proto/                    # 三大高层协议引擎
 │   │   ├── src/uds/                   # ISO-TP (8B/64B) + UDS 服务 + NRC 字典 + 序列脚本
 │   │   ├── src/canopen/               # COB-ID 分类 / SDO 重组 / NMT 控制 / EDS 解析器
 │   │   └── src/j1939/                 # 29-bit PGN / BAM&RTS-CTS 多包重组 / DM1&DM2 解码
-│   └── zqwl-cli/                      # Phase 0 命令行工具 zqwl-probe（枚举/配置/双通道回环压测）
+│   └── can_monitor_cli/                      # Phase 0 命令行工具 can_monitor_cli（枚举/配置/双通道回环压测）
 ├── src-tauri/                         # Tauri v2 桌面宿主机（IPC Commands / Binary Channel / tauri-specta）
 ├── src/                               # React 19 + TypeScript + Vite 前端
 │   ├── layout/                        # dockview 主工作台、工具栏、状态栏、布局存取
@@ -146,8 +146,8 @@ ZQWL/
 ### Phase 0：协议核对与本机实机闭环验证（3 ~ 5 天）
 - **核心任务**：
   1. 将官方《ZQWL-USBCANFD 二次开发通讯协议》/ SDK 放入 `docs/protocol/`，逐字节整理核实功能码、22B 配置帧、`0x5A` CAN/CAN-FD 收发帧、心跳帧、时间戳单位及错误帧格式，产出 `docs/protocol_spec_verified.md`。
-  2. 初始化 Cargo Workspace（`zqwl-core`、`zqwl-driver`、`zqwl-cli`）与 Linux `udev` 规则。
-  3. 开发 `zqwl-probe` 命令行工具：扫描 `3562:0100`、查询设备信息/序列号、配置 CAN0/CAN1 波特率与 14 组硬件滤波。
+  2. 初始化 Cargo Workspace（`can_monitor_core`、`can_monitor_driver`、`can_monitor_cli`）与 Linux `udev` 规则。
+  3. 开发 `can_monitor_cli` 命令行工具：扫描 `3562:0100`、查询设备信息/序列号、配置 CAN0/CAN1 波特率与 14 组硬件滤波。
   4. **本机实机双通道闭环测试**：物理短接本机设备的 CAN0 与 CAN1（拨上 120Ω 终端电阻），测试经典 CAN 500k 与 CAN-FD 1M/5M（64B + BRS）双向收发。
 - **验收标准**：协议所有命令与官方规范 100% 核对一致；CAN0↔CAN1 连续对发 10 万帧零丢帧、零错位，输出吞吐与延迟实测报告。
 
@@ -169,16 +169,16 @@ ZQWL/
 
 ### Phase 3：DBC 数据库、高速实时曲线与录制回放（2 ~ 2.5 周）
 - **核心任务**：
-  1. `crates/zqwl-dbc`：标准 `.dbc` 加载、多通道绑定、Trace/Merge 行内展开物理量/单位/枚举、交互式 DBC 信号打包发送面板。
+  1. `crates/can_monitor_dbc`：标准 `.dbc` 加载、多通道绑定、Trace/Merge 行内展开物理量/单位/枚举、交互式 DBC 信号打包发送面板。
   2. 实时曲线视图（`uPlot` + Tauri Binary Channel）：支持 DBC 信号与无 DBC 原始位段绘图、多 Y 轴、滚轮缩放平移、双游标 ΔT/ΔY、截图/CSV 导出。
-  3. `crates/zqwl-log`：独立线程流式录制 `.asc`（Vector 兼容）/ `.csv` / `.zlog`；离线 0.1x~10x 倍速回放至监控与曲线视图，支持受控重放到物理总线。
+  3. `crates/can_monitor_log`：独立线程流式录制 `.asc`（Vector 兼容）/ `.csv` / `.zlog`；离线 0.1x~10x 倍速回放至监控与曲线视图，支持受控重放到物理总线。
 - **验收标准**：标准 CAN/CAN-FD DBC（含 Intel/Motorola/有符号/Multiplex）编解码单测 100% 通过；8 路 100 Hz 信号实时曲线稳定 60 FPS；`.asc` 文件可与 CANoe/ZCANPRO 互通。
 
 ### Phase 4：三大高层协议模块（UDS / CANopen / SAE J1939）（3 ~ 3.5 周）
 - **核心任务**：
-  1. **UDS 诊断模块（约 1.5 周）**：实现 `zqwl-proto::uds`（ISO-TP 8B/64B 全状态机 + 常用服务 + NRC 释义 + TesterPresent 保活 + 诊断脚本序列）及 UDS 诊断视图。
-  2. **CANopen 模块（约 1 周）**：实现 `zqwl-proto::canopen`（COB-ID 自动分类、SDO 快速/分段/块传输重组、NMT 控制、EDS/DCF 解析）及 CANopen 节点监控与 SDO 读写视图。
-  3. **SAE J1939 模块（约 1 周）**：实现 `zqwl-proto::j1939`（29-bit PGN 拆解、TP.CM BAM/RTS-CTS 多包重组、DM1/DM2 故障码解码、J1939 DBC 关联）及 J1939 监控视图。
+  1. **UDS 诊断模块（约 1.5 周）**：实现 `can_monitor_proto::uds`（ISO-TP 8B/64B 全状态机 + 常用服务 + NRC 释义 + TesterPresent 保活 + 诊断脚本序列）及 UDS 诊断视图。
+  2. **CANopen 模块（约 1 周）**：实现 `can_monitor_proto::canopen`（COB-ID 自动分类、SDO 快速/分段/块传输重组、NMT 控制、EDS/DCF 解析）及 CANopen 节点监控与 SDO 读写视图。
+  3. **SAE J1939 模块（约 1 周）**：实现 `can_monitor_proto::j1939`（29-bit PGN 拆解、TP.CM BAM/RTS-CTS 多包重组、DM1/DM2 故障码解码、J1939 DBC 关联）及 J1939 监控视图。
   4. （可选附带）轻量 CAN0↔CAN1 双通道透传中继开关，方便做两路实机自测与协议验证。
 - **验收标准**：三大协议均配备完整 Rust 单元测试（涵盖多帧重组、异常超时、边界分包）及 Mock/双通道闭环集成测试；UI 视图可与 Trace 视图联动追踪原始帧。
 
@@ -196,13 +196,13 @@ ZQWL/
 | 风险项 | 影响 | 应对措施 |
 | :--- | :--- | :--- |
 | **WebView 高频渲染掉帧** | 5 Mbps 双通道流量导致界面卡死 | 严格遵守视口分页拉取 + 30 Hz 差量同步 + Binary 曲线流；禁止前端存储百万级全量数组 |
-| **Windows 串口吞吐与驱动差异** | Windows COM 读延迟高或驱动识别异常 | 在 `zqwl-driver` 针对 Windows 显式调大 `SetupComm` 缓冲并设置合适 `COMMTIMEOUTS`；优先依赖系统自带 `usbser.sys` 并附兼容 INF 说明 |
-| **三大高层协议复杂度膨胀** | 周期拉长、维护困难 | `zqwl-proto` 中 `uds` / `canopen` / `j1939` 完全解耦为独立子模块，共享统一 `CanFrame` 订阅流，逐个交付与单测验证 |
-| **协议文档与实机固件细节偏差** | 个别字段或错误帧与文档有出入 | Phase 0 先用 `zqwl-probe` 在本机 `/dev/ttyACM0` 上对每条命令与 CAN0↔CAN1 实测验证后再冻结接口 |
+| **Windows 串口吞吐与驱动差异** | Windows COM 读延迟高或驱动识别异常 | 在 `can_monitor_driver` 针对 Windows 显式调大 `SetupComm` 缓冲并设置合适 `COMMTIMEOUTS`；优先依赖系统自带 `usbser.sys` 并附兼容 INF 说明 |
+| **三大高层协议复杂度膨胀** | 周期拉长、维护困难 | `can_monitor_proto` 中 `uds` / `canopen` / `j1939` 完全解耦为独立子模块，共享统一 `CanFrame` 订阅流，逐个交付与单测验证 |
+| **协议文档与实机固件细节偏差** | 个别字段或错误帧与文档有出入 | Phase 0 先用 `can_monitor_cli` 在本机 `/dev/ttyACM0` 上对每条命令与 CAN0↔CAN1 实测验证后再冻结接口 |
 
 ---
 
 ## 8. 立即行动（Phase 0 启动步骤）
 
 1. 将手头的智嵌物联官方 **《ZQWL-USBCANFD 二次开发通讯协议》PDF 或 SDK 压缩包** 放入工作区目录 `docs/protocol/`。
-2. 告知我文件已就位，我将立即解析官方文档、核对全部帧格式，并初始化 Rust Cargo Workspace 与 `zqwl-probe` 实机验证工具，直接对接本机 `/dev/ttyACM0` 跑通首次握手与双通道收发测试。
+2. 告知我文件已就位，我将立即解析官方文档、核对全部帧格式，并初始化 Rust Cargo Workspace 与 `can_monitor_cli` 实机验证工具，直接对接本机 `/dev/ttyACM0` 跑通首次握手与双通道收发测试。

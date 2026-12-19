@@ -1,10 +1,10 @@
 [package]
-name = "zqwl-canfd-pro"
+name = "can_monitor"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "zqwl_canfd_pro_lib"
+name = "can_monitor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -16,11 +16,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 encoding_rs = "0.8"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
-zqwl-core = { path = "../crates/zqwl-core" }
-zqwl-dbc = { path = "../crates/zqwl-dbc" }
-zqwl-log = { path = "../crates/zqwl-log" }
-zqwl-proto = { path = "../crates/zqwl-proto" }
-zqwl-driver = { path = "../crates/zqwl-driver" }
+can_monitor_core = { path = "../crates/can_monitor_core" }
+can_monitor_dbc = { path = "../crates/can_monitor_dbc" }
+can_monitor_log = { path = "../crates/can_monitor_log" }
+can_monitor_proto = { path = "../crates/can_monitor_proto" }
+can_monitor_driver = { path = "../crates/can_monitor_driver" }
 
 [features]
 # Embeds ../dist into the standalone binary (used by `tauri build` and release builds)

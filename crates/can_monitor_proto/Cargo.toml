@@ -1,0 +1,8 @@
+[package]
+name = "can_monitor_proto"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+can_monitor_core = { path = "../can_monitor_core" }
+serde = { version = "1", features = ["derive"] }

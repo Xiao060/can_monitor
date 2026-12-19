@@ -1,12 +1,12 @@
 {
-  "name": "zqwl-canfd-pro",
+  "name": "can_monitor",
   "private": true,
   "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc && vite build",
-    "build:bin": "npm run build && cargo build --release -p zqwl-canfd-pro --features custom-protocol",
+    "build:bin": "npm run build && cargo build --release -p can_monitor --features custom-protocol",
     "preview": "vite preview --port 1420",
     "tauri": "tauri"
   },

@@ -218,7 +218,7 @@ export function TxPanel() {
     );
     if (isTauriRuntime()) {
       try {
-        await canApi.saveJsonDialog("zqwl-tx-profile.json", payload);
+        await canApi.saveJsonDialog("can_monitor_tx_profile.json", payload);
       } catch (e) {
         setErrorMsg(`导出方案失败: ${String(e)}`);
       }
@@ -228,7 +228,7 @@ export function TxPanel() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "zqwl-tx-profile.json";
+    a.download = "can_monitor_tx_profile.json";
     a.click();
     URL.revokeObjectURL(url);
   };

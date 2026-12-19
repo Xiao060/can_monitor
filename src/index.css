@@ -127,21 +127,21 @@
 }
 
 /* Adaptive top menu bar & status bar sizing */
-.zqwl-topbar {
+.cm-topbar {
   min-height: var(--topbar-height);
   font-size: var(--topbar-font-size);
 }
-.zqwl-topbar button {
+.cm-topbar button {
   padding-top: var(--topbar-btn-py);
   padding-bottom: var(--topbar-btn-py);
   padding-left: var(--topbar-btn-px);
   padding-right: var(--topbar-btn-px);
 }
-.zqwl-topbar svg {
+.cm-topbar svg {
   width: var(--topbar-icon-size);
   height: var(--topbar-icon-size);
 }
-.zqwl-statusbar {
+.cm-statusbar {
   min-height: var(--statusbar-height);
   font-size: var(--statusbar-font-size);
 }

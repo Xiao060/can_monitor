@@ -71,7 +71,7 @@ import {
   type PanelId,
 } from "./utils/panelWindows";
 
-const LAYOUT_STORAGE_KEY = "zqwl-dockview-layout-v4";
+const LAYOUT_STORAGE_KEY = "can-monitor-dockview-layout-v4";
 
 const panelComponents: Record<string, React.FC<IDockviewPanelProps>> = {
   device: () => <DevicePanel />,
@@ -118,7 +118,7 @@ function DockPanelTab({ api }: IDockviewPanelHeaderProps) {
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
-          window.dispatchEvent(new CustomEvent("zqwl:popout-panel", { detail: api.id }));
+          window.dispatchEvent(new CustomEvent("can-monitor:popout-panel", { detail: api.id }));
         }}
         className="rounded p-0.5 text-slate-400 opacity-75 transition hover:bg-sky-500/25 hover:text-sky-400 hover:opacity-100"
         title="弹出为独立窗口（支持拖拽到多屏）"
@@ -327,15 +327,15 @@ function WorkbenchShell() {
       const id = (ev as CustomEvent<string>).detail;
       if (isValidPanelId(id)) popoutPanel(id);
     };
-    window.addEventListener("zqwl:focus-panel", onLocalFocus);
-    window.addEventListener("zqwl:popout-panel", onLocalPopout);
+    window.addEventListener("can-monitor:focus-panel", onLocalFocus);
+    window.addEventListener("can-monitor:popout-panel", onLocalPopout);
 
     let unDetached: (() => void) | null = null;
     let unRedock: (() => void) | null = null;
     let unFocus: (() => void) | null = null;
 
     if (isTauriRuntime()) {
-      listen<{ panelId: string; detached: boolean }>("zqwl:detached-changed", (ev) => {
+      listen<{ panelId: string; detached: boolean }>("can-monitor:detached-changed", (ev) => {
         const { panelId, detached } = ev.payload;
         if (!isValidPanelId(panelId)) return;
         setDetachedPanels((prev) => {
@@ -348,7 +348,7 @@ function WorkbenchShell() {
         unDetached = fn;
       });
 
-      listen<{ panelId: string }>("zqwl:redock-panel", (ev) => {
+      listen<{ panelId: string }>("can-monitor:redock-panel", (ev) => {
         const id = ev.payload?.panelId;
         if (!isValidPanelId(id)) return;
         setDetachedPanels((prev) => {
@@ -361,7 +361,7 @@ function WorkbenchShell() {
         unRedock = fn;
       });
 
-      listen<{ panelId: string }>("zqwl:focus-panel", (ev) => {
+      listen<{ panelId: string }>("can-monitor:focus-panel", (ev) => {
         const id = ev.payload?.panelId;
         if (isValidPanelId(id)) ensureDockedPanel(id);
       }).then((fn) => {
@@ -370,8 +370,8 @@ function WorkbenchShell() {
     }
 
     return () => {
-      window.removeEventListener("zqwl:focus-panel", onLocalFocus);
-      window.removeEventListener("zqwl:popout-panel", onLocalPopout);
+      window.removeEventListener("can-monitor:focus-panel", onLocalFocus);
+      window.removeEventListener("can-monitor:popout-panel", onLocalPopout);
       unDetached?.();
       unRedock?.();
       unFocus?.();
@@ -508,12 +508,12 @@ function WorkbenchShell() {
   return (
     <div className="flex h-screen w-screen flex-col bg-slate-100 text-slate-900 dark:bg-[#141923] dark:text-slate-100">
       {/* ZCANPRO-style Top Toolbar (HiDPI adaptive height/font/padding) */}
-      <header className="zqwl-topbar flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-slate-300 bg-white px-3 py-1 dark:border-slate-700 dark:bg-[#1b2230]">
+      <header className="cm-topbar flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-slate-300 bg-white px-3 py-1 dark:border-slate-700 dark:bg-[#1b2230]">
         <div className="flex items-center gap-2 pr-2 font-bold tracking-tight text-slate-900 dark:text-white">
           <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-sky-600 text-[0.6875rem] text-white">
             FD
           </span>
-          <span>ZQWL CAN-FD Pro</span>
+          <span>CAN Monitor</span>
           <span className="rounded bg-indigo-600/20 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-indigo-800 dark:bg-indigo-500/25 dark:text-indigo-200">
             v1.0
           </span>
@@ -958,7 +958,7 @@ function WorkbenchShell() {
               </button>
             </div>
             <p className="mb-3 text-slate-600 dark:text-slate-300">
-              本机 AI（<code className="font-mono-code">zqwl-probe mcp</code>）与 CLI 命令会自动发现此接口并直接共享当前串口与 DBC，无需断开窗口。
+              本机 AI（<code className="font-mono-code">can_monitor_cli mcp</code>）与 CLI 命令会自动发现此接口并直接共享当前串口与 DBC，无需断开窗口。
             </p>
             <div className="space-y-2 font-mono-code">
               <div className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#141923]">
@@ -1013,7 +1013,7 @@ function WorkbenchShell() {
       )}
 
       {/* Bottom Live Bus Status Bar */}
-      <footer className="zqwl-statusbar flex flex-wrap shrink-0 items-center gap-x-3 gap-y-1 border-t border-slate-300 bg-white px-3 py-0.5 font-mono-code text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
+      <footer className="cm-statusbar flex flex-wrap shrink-0 items-center gap-x-3 gap-y-1 border-t border-slate-300 bg-white px-3 py-0.5 font-mono-code text-slate-700 dark:border-slate-700 dark:bg-[#1b2230] dark:text-slate-200">
         <span className="flex items-center gap-1.5 font-medium">
           <span
             className={`inline-block h-2 w-2 rounded-full ${
@@ -1163,7 +1163,7 @@ function StandalonePanelShell({ panelId }: { panelId: PanelId }) {
 
   return (
     <div className="flex h-screen w-screen flex-col bg-slate-100 text-slate-900 dark:bg-[#141923] dark:text-slate-100">
-      <header className="zqwl-topbar flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-300 bg-white px-3 py-1 dark:border-slate-700 dark:bg-[#1b2230]">
+      <header className="cm-topbar flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-300 bg-white px-3 py-1 dark:border-slate-700 dark:bg-[#1b2230]">
         <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
           <span className="rounded bg-sky-600/20 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-sky-800 dark:bg-sky-500/25 dark:text-sky-200">
             独立窗口

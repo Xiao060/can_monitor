@@ -6,23 +6,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager, State, WindowEvent};
-use zqwl_core::CustomTiming;
-use zqwl_core::store::{
+use can_monitor_core::CustomTiming;
+use can_monitor_core::store::{
     FrameStore, MergeRowDto, MergeSnapshotDto, TraceFilter, TraceRowDto, TraceWindowDto,
 };
-use zqwl_dbc::{BUILTIN_DEMO_DBC, DbcDatabase, DbcManager, DecodedMessageDto};
-use zqwl_driver::{
+use can_monitor_dbc::{BUILTIN_DEMO_DBC, DbcDatabase, DbcManager, DecodedMessageDto};
+use can_monitor_driver::{
     BaudDetectResult, CanSession, CanSessionHandle, DeviceEntry, HwFilterConfigDto, LocalApiInfo,
     LocalApiServer, PeriodicTxTask, PlotSeriesDef, PlotSnapshotDto, PlotStore, ProtoHub,
     RelayConfigDto, ReplayEngine, ReplayStatusDto, SendFrameRequest, SessionReader,
     SessionStatusDto, StartChannelsRequest, StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
 };
-use zqwl_log::{LogFormat, RecorderStatusDto};
-use zqwl_proto::canopen::{
+use can_monitor_log::{LogFormat, RecorderStatusDto};
+use can_monitor_proto::canopen::{
     CanOpenSnapshotDto, EdsSummaryDto, SdoResultDto, build_nmt_frame, build_sync_frame,
 };
-use zqwl_proto::j1939::{J1939SnapshotDto, build_bam_frames, build_request_pgn_frame};
-use zqwl_proto::uds::{
+use can_monitor_proto::j1939::{J1939SnapshotDto, build_bam_frames, build_request_pgn_frame};
+use can_monitor_proto::uds::{
     IsoTpConfig, SecurityAlgo, UdsExchangeResultDto, UdsStepDto, UdsStepResultDto,
     compute_security_key,
 };
@@ -58,7 +58,7 @@ impl AppState {
         let local_api = match LocalApiServer::start_from_env(api_handle) {
             Ok(opt) => opt,
             Err(e) => {
-                eprintln!("[zqwl-local-api] disabled due to error: {e}");
+                eprintln!("[can-monitor-api] disabled due to error: {e}");
                 None
             }
         };
@@ -922,7 +922,7 @@ async fn pick_record_save_path(format: LogFormat) -> Result<Option<String>, Stri
     let filter_label = match format {
         LogFormat::Asc => "Vector ASCII (*.asc)",
         LogFormat::Csv => "CSV 表格 (*.csv)",
-        LogFormat::Zlog => "ZQWL 二进制日志 (*.zlog)",
+        LogFormat::Zlog => "CAN Monitor 二进制日志 (*.zlog)",
     };
     let picked = files::pick_save_file("选择录制日志保存路径", &default_name, filter_label, &[ext]).await;
     Ok(picked.map(|p| {
@@ -936,7 +936,7 @@ async fn pick_record_save_path(format: LogFormat) -> Result<Option<String>, Stri
 
 #[tauri::command]
 async fn save_plot_csv_dialog(state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let default_name = format!("zqwl_plot_{}.csv", unix_now_secs());
+    let default_name = format!("can_monitor_plot_{}.csv", unix_now_secs());
     let Some(path) = files::pick_save_file("导出曲线数据 (CSV)", &default_name, "CSV (*.csv)", &["csv"]).await else {
         return Ok(None);
     };
@@ -956,7 +956,7 @@ async fn save_plot_csv_dialog(state: State<'_, AppState>) -> Result<Option<Strin
 
 #[tauri::command]
 async fn save_png_dialog(data_url: String) -> Result<Option<String>, String> {
-    let default_name = format!("zqwl_plot_{}.png", unix_now_secs());
+    let default_name = format!("can_monitor_plot_{}.png", unix_now_secs());
     let Some(path) = files::pick_save_file("导出曲线截图 (PNG)", &default_name, "PNG 图像 (*.png)", &["png"]).await else {
         return Ok(None);
     };
@@ -979,7 +979,7 @@ async fn save_json_dialog(
     json_content: String,
 ) -> Result<Option<String>, String> {
     let name = if default_name.trim().is_empty() {
-        "zqwl_tx_preset.json".to_string()
+        "can_monitor_tx_preset.json".to_string()
     } else {
         default_name
     };
@@ -1116,7 +1116,7 @@ pub fn run() {
             WindowEvent::Destroyed => {
                 if let Some(panel_id) = window.label().strip_prefix("panel-") {
                     let _ = window.app_handle().emit(
-                        "zqwl:detached-changed",
+                        "can-monitor:detached-changed",
                         serde_json::json!({ "panelId": panel_id, "detached": false }),
                     );
                 }
@@ -1124,7 +1124,7 @@ pub fn run() {
             _ => {}
         })
         .run(tauri::generate_context!())
-        .expect("error while running ZQWL CAN-FD Pro");
+        .expect("error while running can_monitor");
 }
 
 #[cfg(test)]

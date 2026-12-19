@@ -1,0 +1,17 @@
+[package]
+name = "can_monitor_cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "can_monitor_cli"
+path = "src/main.rs"
+
+[dependencies]
+can_monitor_core = { path = "../can_monitor_core" }
+can_monitor_driver = { path = "../can_monitor_driver" }
+can_monitor_log = { path = "../can_monitor_log" }
+can_monitor_proto = { path = "../can_monitor_proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+encoding_rs = "0.8"

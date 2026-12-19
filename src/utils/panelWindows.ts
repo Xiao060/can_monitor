@@ -89,7 +89,7 @@ export async function openPanelWindow(id: PanelId): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const win = new WebviewWindow(label, {
       url: `index.html?panel=${encodeURIComponent(id)}`,
-      title: `ZQWL CAN-FD Pro — ${meta.title}`,
+      title: `CAN Monitor — ${meta.title}`,
       width: meta.width,
       height: meta.height,
       minWidth: 360,
@@ -98,7 +98,7 @@ export async function openPanelWindow(id: PanelId): Promise<void> {
       backgroundColor: "#0d1117",
     });
     win.once("tauri://created", () => {
-      emit("zqwl:detached-changed", { panelId: id, detached: true }).catch(() => {});
+      emit("can-monitor:detached-changed", { panelId: id, detached: true }).catch(() => {});
       resolve();
     });
     win.once("tauri://error", (e) => {
@@ -109,7 +109,7 @@ export async function openPanelWindow(id: PanelId): Promise<void> {
 
 export async function focusPanelAcrossWindows(id: PanelId): Promise<void> {
   if (!isTauriRuntime()) {
-    window.dispatchEvent(new CustomEvent("zqwl:focus-panel", { detail: id }));
+    window.dispatchEvent(new CustomEvent("can-monitor:focus-panel", { detail: id }));
     return;
   }
   const detached = await WebviewWindow.getByLabel(panelWindowLabel(id));
@@ -119,13 +119,13 @@ export async function focusPanelAcrossWindows(id: PanelId): Promise<void> {
     await detached.setFocus().catch(() => {});
     return;
   }
-  await emit("zqwl:focus-panel", { panelId: id }).catch(() => {});
+  await emit("can-monitor:focus-panel", { panelId: id }).catch(() => {});
   const mainWin = await WebviewWindow.getByLabel("main");
   if (mainWin) {
     await mainWin.unminimize().catch(() => {});
     await mainWin.setFocus().catch(() => {});
   }
-  window.dispatchEvent(new CustomEvent("zqwl:focus-panel", { detail: id }));
+  window.dispatchEvent(new CustomEvent("can-monitor:focus-panel", { detail: id }));
 }
 
 export async function redockCurrentPanel(id: PanelId): Promise<void> {
@@ -133,7 +133,7 @@ export async function redockCurrentPanel(id: PanelId): Promise<void> {
     window.close();
     return;
   }
-  await emit("zqwl:redock-panel", { panelId: id });
+  await emit("can-monitor:redock-panel", { panelId: id });
   const mainWin = await WebviewWindow.getByLabel("main");
   if (mainWin) {
     await mainWin.unminimize().catch(() => {});
@@ -149,5 +149,5 @@ export async function redockCurrentPanel(id: PanelId): Promise<void> {
 
 export async function notifyDetachedClosed(id: PanelId): Promise<void> {
   if (!isTauriRuntime()) return;
-  await emit("zqwl:detached-changed", { panelId: id, detached: false }).catch(() => {});
+  await emit("can-monitor:detached-changed", { panelId: id, detached: false }).catch(() => {});
 }

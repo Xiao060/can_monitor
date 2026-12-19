@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/zqwl-core",
-    "crates/zqwl-driver",
-    "crates/zqwl-dbc",
-    "crates/zqwl-log",
-    "crates/zqwl-proto",
-    "crates/zqwl-cli",
+    "crates/can_monitor_core",
+    "crates/can_monitor_driver",
+    "crates/can_monitor_dbc",
+    "crates/can_monitor_log",
+    "crates/can_monitor_proto",
+    "crates/can_monitor_cli",
     "src-tauri",
 ]
 

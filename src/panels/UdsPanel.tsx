@@ -524,7 +524,7 @@ export function UdsPanel() {
           <input
             value={val}
             onChange={(e) => updateField(field.key, e.target.value)}
-            placeholder={mode === "ascii" ? "直接输入 ASCII 文本，如 ZQWL2026" : field.placeholder}
+            placeholder={mode === "ascii" ? "直接输入 ASCII 文本，如 CANMON2026" : field.placeholder}
             className={`min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 font-mono-code text-xs dark:border-slate-600 dark:bg-[#141923] ${
               mode === "hex" ? "uppercase" : ""
             }`}

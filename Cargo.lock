@@ -299,6 +299,81 @@ dependencies = [
 ]
 
 [[package]]
+name = "can_monitor"
+version = "0.1.0"
+dependencies = [
+ "can_monitor_core",
+ "can_monitor_dbc",
+ "can_monitor_driver",
+ "can_monitor_log",
+ "can_monitor_proto",
+ "encoding_rs",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "can_monitor_cli"
+version = "0.1.0"
+dependencies = [
+ "can_monitor_core",
+ "can_monitor_driver",
+ "can_monitor_log",
+ "can_monitor_proto",
+ "encoding_rs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "can_monitor_core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "can_monitor_dbc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "can_monitor_driver"
+version = "0.1.0"
+dependencies = [
+ "can_monitor_core",
+ "can_monitor_dbc",
+ "can_monitor_log",
+ "can_monitor_proto",
+ "encoding_rs",
+ "libc",
+ "serde",
+ "serde_json",
+ "serialport",
+]
+
+[[package]]
+name = "can_monitor_log"
+version = "0.1.0"
+dependencies = [
+ "can_monitor_core",
+ "serde",
+]
+
+[[package]]
+name = "can_monitor_proto"
+version = "0.1.0"
+dependencies = [
+ "can_monitor_core",
+ "serde",
+]
+
+[[package]]
 name = "cargo-platform"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4888,81 +4963,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zqwl-canfd-pro"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "rfd",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "zqwl-core",
- "zqwl-dbc",
- "zqwl-driver",
- "zqwl-log",
- "zqwl-proto",
-]
-
-[[package]]
-name = "zqwl-cli"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "serde",
- "serde_json",
- "zqwl-core",
- "zqwl-driver",
- "zqwl-log",
- "zqwl-proto",
-]
-
-[[package]]
-name = "zqwl-core"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "zqwl-dbc"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "zqwl-driver"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "libc",
- "serde",
- "serde_json",
- "serialport",
- "zqwl-core",
- "zqwl-dbc",
- "zqwl-log",
- "zqwl-proto",
-]
-
-[[package]]
-name = "zqwl-log"
-version = "0.1.0"
-dependencies = [
- "serde",
- "zqwl-core",
-]
-
-[[package]]
-name = "zqwl-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "zqwl-core",
-]
 
 [[package]]
 name = "zvariant"

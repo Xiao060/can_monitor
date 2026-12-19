@@ -2,15 +2,15 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RULE_SRC="$SCRIPT_DIR/../docs/udev/99-zqwl-canfd.rules"
-RULE_DST="/etc/udev/rules.d/99-zqwl-canfd.rules"
+RULE_SRC="$SCRIPT_DIR/../docs/udev/99-can-monitor.rules"
+RULE_DST="/etc/udev/rules.d/99-can-monitor.rules"
 
 if [[ ! -f "$RULE_SRC" ]]; then
   echo "Error: cannot find $RULE_SRC" >&2
   exit 1
 fi
 
-echo "Installing ZQWL / TOSUN TSMaster udev rules to $RULE_DST (requires sudo)..."
+echo "Installing CAN Monitor (TOSUN TSMaster / ZQWL) udev rules to $RULE_DST (requires sudo)..."
 sudo install -Dm644 "$RULE_SRC" "$RULE_DST"
 sudo udevadm control --reload-rules
 sudo udevadm trigger
@@ -25,4 +25,4 @@ for grp in uucp dialout; do
   fi
 done
 
-echo "Done! Please unplug and replug your ZQWL / TOSUN TSMaster analyzer."
+echo "Done! Please unplug and replug your CAN analyzer."

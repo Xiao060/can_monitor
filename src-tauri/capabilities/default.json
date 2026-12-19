@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for ZQWL CAN-FD Pro main and detached panel windows",
+  "description": "Default capability for CAN Monitor main and detached panel windows",
   "windows": ["main", "panel-*"],
   "permissions": [
     "core:default",

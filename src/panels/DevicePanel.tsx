@@ -148,7 +148,7 @@ export function DevicePanel() {
   const isSocketCan = activePortName.startsWith("socketcan://");
   const isPcanWin = activePortName.startsWith("pcan://");
   const isTsMaster = activePortName.startsWith("tsmaster://");
-  const isZqwlLike = !isSocketCan && !isPcanWin && !isTsMaster;
+  const isSerialCanFd = !isSocketCan && !isPcanWin && !isTsMaster;
   const channelCount = connected
     ? (status?.channelCount ?? 2)
     : (selectedDevice?.channelCount ?? 2);
@@ -173,7 +173,7 @@ export function DevicePanel() {
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
             <Cpu className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-            设备连接（ZQWL / TSMaster / PCAN / SocketCAN）
+            设备连接（TSMaster / PCAN / SocketCAN / ZQWL）
           </span>
           <button
             type="button"
@@ -332,7 +332,7 @@ export function DevicePanel() {
                     120Ω
                   </label>
                 )}
-                {isZqwlLike && (
+                {isSerialCanFd && (
                   <label className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
                     <input
                       type="checkbox"
@@ -347,7 +347,7 @@ export function DevicePanel() {
               </div>
             </div>
 
-            {!cfg.use_custom_baud || !isZqwlLike ? (
+            {!cfg.use_custom_baud || !isSerialCanFd ? (
               <div className={supportsFd ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-2"}>
                 <div>
                   <div className="mb-1 text-[0.75rem] text-slate-600 dark:text-slate-300">
@@ -494,7 +494,7 @@ export function DevicePanel() {
 
       {/* Start / Stop Actions */}
       <section className="rounded-md border border-slate-300 bg-white p-2.5 dark:border-slate-700 dark:bg-[#1c2331]">
-        {isZqwlLike && (
+        {isSerialCanFd && (
           <label className="mb-2 flex cursor-pointer items-center gap-1.5 text-[0.75rem] text-slate-700 dark:text-slate-300">
             <input
               type="checkbox"

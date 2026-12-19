@@ -1,8 +1,0 @@
-[package]
-name = "zqwl-log"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-zqwl-core = { path = "../zqwl-core" }
-serde = { version = "1", features = ["derive"] }

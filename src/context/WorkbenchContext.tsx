@@ -66,7 +66,7 @@ function normalizeEnabledChannels(saved?: boolean[]): boolean[] {
   ];
 }
 
-const PREFS_STORAGE_KEY = "zqwl-workspace-prefs-v1";
+const PREFS_STORAGE_KEY = "can-monitor-workspace-prefs-v1";
 
 export type MenuBarSize = "compact" | "normal" | "large" | "xlarge";
 
@@ -253,7 +253,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const applyingRemoteDisplayRef = useRef(false);
   const windowInstanceIdRef = useRef(Math.random().toString(36).slice(2));
   const [theme, setTheme] = useState<"dark" | "light">(() =>
-    localStorage.getItem("zqwl-theme") === "light" ? "light" : "dark"
+    localStorage.getItem("can-monitor-theme") === "light" ? "light" : "dark"
   );
   const [fontScale, setFontScale] = useState<number>(() => {
     const v = initialPrefs.current?.fontScale;
@@ -278,7 +278,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     } else {
       html.classList.remove("dark");
     }
-    localStorage.setItem("zqwl-theme", theme);
+    localStorage.setItem("can-monitor-theme", theme);
   }, [theme]);
 
   // Apply font scale & menu bar sizing CSS variables onto :root and sync across windows
@@ -303,7 +303,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (isTauriRuntime()) {
-      emit("zqwl:display-sync", {
+      emit("can-monitor:display-sync", {
         sender: windowInstanceIdRef.current,
         theme,
         fontScale: clamped,
@@ -488,7 +488,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const broadcastDataSync = useCallback((kind: "dbc" | "plot") => {
     if (isTauriRuntime()) {
-      emit("zqwl:data-sync", { sender: windowInstanceIdRef.current, kind }).catch(() => {});
+      emit("can-monitor:data-sync", { sender: windowInstanceIdRef.current, kind }).catch(() => {});
     }
   }, []);
 
@@ -603,7 +603,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       theme: "dark" | "light";
       fontScale: number;
       menuBarSize: MenuBarSize;
-    }>("zqwl:display-sync", (ev) => {
+    }>("can-monitor:display-sync", (ev) => {
       const p = ev.payload;
       if (!p || p.sender === windowInstanceIdRef.current) return;
       applyingRemoteDisplayRef.current = true;
@@ -614,7 +614,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       unlistenDisplay = fn;
     });
 
-    listen<{ sender: string; kind: "dbc" | "plot" }>("zqwl:data-sync", (ev) => {
+    listen<{ sender: string; kind: "dbc" | "plot" }>("can-monitor:data-sync", (ev) => {
       const p = ev.payload;
       if (!p || p.sender === windowInstanceIdRef.current) return;
       if (p.kind === "dbc") refreshDbcs();

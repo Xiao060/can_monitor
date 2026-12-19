@@ -371,7 +371,7 @@ export function PlotPanel() {
       }
       return;
     }
-    triggerDownload(`zqwl_plot_${Date.now()}.png`, dataUrl);
+    triggerDownload(`can_monitor_plot_${Date.now()}.png`, dataUrl);
   };
 
   const handleExportCsv = async () => {
@@ -387,7 +387,7 @@ export function PlotPanel() {
       const csv = await canApi.exportPlotCsv();
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
-      triggerDownload(`zqwl_plot_${Date.now()}.csv`, url);
+      triggerDownload(`can_monitor_plot_${Date.now()}.csv`, url);
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch (e) {
       setErrorMsg(String(e));

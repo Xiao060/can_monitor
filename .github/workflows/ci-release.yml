@@ -64,17 +64,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('ZQWL CANFD Pro {0}', github.ref_name) || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('CAN Monitor {0}', github.ref_name) || '' }}
           releaseDraft: true
           uploadPlainBinary: ${{ matrix.target == 'windows' }}
           args: --verbose
 
+      - name: Build headless CLI release binary
+        run: cargo build --release -p can_monitor_cli
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: zqwl-canfd-pro-${{ matrix.target }}
+          name: can_monitor-${{ matrix.target }}
           path: |
-            target/release/zqwl-canfd-pro.exe
+            target/release/can_monitor
+            target/release/can_monitor.exe
+            target/release/can_monitor_cli
+            target/release/can_monitor_cli.exe
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm

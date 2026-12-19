@@ -94,7 +94,7 @@ pub fn decode_data_url_base64(data_url: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zqwl_dbc::DbcManager;
+    use can_monitor_dbc::DbcManager;
 
     #[test]
     fn gbk_dbc_comments_and_enums_decode_cleanly() {
