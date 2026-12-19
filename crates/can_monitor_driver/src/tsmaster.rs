@@ -10,7 +10,9 @@
 //!    `libTSCANApiOnLinux.so` / `libTSCAN.dll` at runtime if installed.
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use can_monitor_core::{BusState, CanFrame, DeviceKind, FrameDirection};
@@ -45,6 +47,7 @@ const ONLY_RX_MESSAGES: u8 = 0;
 
 // Common libTSCAN return codes
 const ERR_OK: u32 = 0;
+#[cfg(target_os = "linux")]
 const ERR_CONNECT_FAILED: u32 = 2;
 const ERR_ALREADY_CONNECTED: u32 = 5;
 const ERR_RX_BUFFER_EMPTY: u32 = 61;
@@ -716,7 +719,7 @@ fn load_tscan_api_impl() -> Result<TsCanApi, String> {
         let init: FnInitLibTsCan = std::mem::transmute(sym(b"initialize_lib_tscan\0")?);
         let finalize: FnFinalizeLibTsCan = std::mem::transmute(sym(b"finalize_lib_tscan\0")?);
         let api = TsCanApi {
-            lib_path: load_path,
+            lib_path: load_path.clone(),
             _init: init,
             _finalize: finalize,
             scan_devices: std::mem::transmute(sym(b"tscan_scan_devices\0")?),
@@ -897,11 +900,17 @@ pub fn scan_tsmaster_devices() -> Vec<TsMasterDeviceInfo> {
                 let mut prod_p: *const c_char = std::ptr::null();
                 let mut sn_p: *const c_char = std::ptr::null();
                 let _ = unsafe { (api.get_device_info)(idx, &mut mfg_p, &mut prod_p, &mut sn_p) };
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut mfg = unsafe { c_ptr_to_opt_string(mfg_p) };
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut prod = unsafe { c_ptr_to_opt_string(prod_p) };
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut serial = unsafe { c_ptr_to_opt_string(sn_p) };
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut vid = TOSUN_USB_VID;
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut pid = 0x0001u16;
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut usb_dev_path: Option<String> = None;
 
                 #[cfg(target_os = "linux")]

@@ -85,32 +85,27 @@ pub fn default_discovery_path() -> PathBuf {
 
 fn generate_random_token() -> String {
     let mut buf = [0u8; 16];
-    let mut filled = false;
     #[cfg(unix)]
+    if let Ok(mut f) = fs::File::open("/dev/urandom")
+        && f.read_exact(&mut buf).is_ok()
     {
-        if let Ok(mut f) = fs::File::open("/dev/urandom")
-            && f.read_exact(&mut buf).is_ok()
-        {
-            filled = true;
-        }
+        return buf.iter().map(|b| format!("{b:02x}")).collect();
     }
-    if !filled {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let pid = std::process::id();
-        let mut h1 = RandomState::new().build_hasher();
-        h1.write_u128(now);
-        h1.write_u32(pid);
-        let a = h1.finish().to_le_bytes();
-        let mut h2 = RandomState::new().build_hasher();
-        h2.write_u64(u64::from_le_bytes(a));
-        h2.write_u128(now.rotate_left(37));
-        let b = h2.finish().to_le_bytes();
-        buf[0..8].copy_from_slice(&a);
-        buf[8..16].copy_from_slice(&b);
-    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u128(now);
+    h1.write_u32(pid);
+    let a = h1.finish().to_le_bytes();
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(u64::from_le_bytes(a));
+    h2.write_u128(now.rotate_left(37));
+    let b = h2.finish().to_le_bytes();
+    buf[0..8].copy_from_slice(&a);
+    buf[8..16].copy_from_slice(&b);
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 

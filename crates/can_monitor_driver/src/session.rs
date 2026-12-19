@@ -391,6 +391,7 @@ enum TxCmd {
 
 enum ConnectedBackend {
     Real(ZqwlPort),
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SocketCan(SocketCanDeviceInfo),
     Pcan(PcanDeviceInfo),
     TsMaster(Arc<TsMasterDevice>),
@@ -3005,7 +3006,22 @@ mod tests {
                 data_rule: DataRule::IncrementByte { byte_index: 1 },
             })
             .unwrap();
-        thread::sleep(Duration::from_millis(80));
+        let wait_deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < wait_deadline {
+            let hits = session.get_trigger_rules()[0].hit_count;
+            let replies = {
+                let store = session.store.read().unwrap();
+                let reply_flt = TraceFilter {
+                    id_query: Some("456".into()),
+                    ..Default::default()
+                };
+                store.query_window(0, 20, &reply_flt).total
+            };
+            if hits >= 5 && replies >= 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
 
         let rules = session.get_trigger_rules();
         assert_eq!(rules[0].hit_count, 5);
@@ -3018,9 +3034,12 @@ mod tests {
             assert!(store.query_window(0, 20, &reply_flt).total >= 5);
         }
 
-        // Exercise 20k fps generator briefly
+        // Exercise 20k fps generator briefly (poll with deadline for Windows 15.6 ms timer tick)
         session.set_mock_traffic_fps(20_000);
-        thread::sleep(Duration::from_millis(120));
+        let stream_deadline = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < stream_deadline && session.status().total_stored <= 500 {
+            thread::sleep(Duration::from_millis(15));
+        }
         session.set_mock_traffic_fps(0);
         let st2 = session.status();
         assert!(st2.total_stored > 500, "expected >500 frames, got {}", st2.total_stored);
@@ -3295,7 +3314,11 @@ mod tests {
             })
             .unwrap();
 
-        thread::sleep(Duration::from_millis(80));
+        // Wait until all 5 burst frames have been sent and recorded (accounts for Windows 15.6 ms sleep granularity)
+        let rec_deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < rec_deadline && session.recorder_status().frames_written < 5 {
+            thread::sleep(Duration::from_millis(10));
+        }
         let stopped = session.stop_recording();
         assert!(!stopped.active);
         assert!(stopped.frames_written >= 5, "expected >=5 recorded frames, got {}", stopped.frames_written);
@@ -3455,7 +3478,15 @@ mod tests {
             .unwrap();
         session.set_mock_traffic_fps(20_000);
 
+        // Run for at least 350 ms, extending up to 1.5 s on slower/coarse-timer CI runners (Windows 15.6 ms tick)
         thread::sleep(Duration::from_millis(350));
+        let stress_deadline = Instant::now() + Duration::from_millis(1150);
+        while Instant::now() < stress_deadline
+            && (session.status().total_rx < 3_000
+                || session.recorder_status().frames_written < 3_000)
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
 
         session.set_mock_traffic_fps(0);
         let rec_done = session.stop_recording();

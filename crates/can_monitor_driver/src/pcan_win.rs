@@ -4,7 +4,9 @@
 //! is zero compile-time SDK dependency and the app still runs cleanly on machines without PEAK
 //! drivers installed. On non-Windows platforms this module exposes empty stubs.
 
-use can_monitor_core::{BusState, CanFrame, DeviceKind};
+#[cfg(not(windows))]
+use can_monitor_core::{BusState, CanFrame};
+use can_monitor_core::DeviceKind;
 
 pub const PCAN_PREFIX: &str = "pcan://";
 
