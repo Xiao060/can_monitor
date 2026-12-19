@@ -806,8 +806,9 @@ fn run_tsmaster_loopback(
         .unwrap_or_else(|| sample_frame.estimate_airtime_us(arb_kbps, data_kbps).max(200.0));
 
     println!(
-        "TSMaster Loopback ({} | CAN0/CH1 -> CAN1/CH2): count={count}, len={payload_len}, fd={is_fd}, brs={is_brs}, baud={arb_kbps}k/{data_kbps}k, pace={pace_us:.1}us/frame",
-        dev.info.model
+        "TSMaster Loopback ({} · {} | CAN0/CH1 -> CAN1/CH2): count={count}, len={payload_len}, fd={is_fd}, brs={is_brs}, baud={arb_kbps}k/{data_kbps}k, pace={pace_us:.1}us/frame",
+        dev.info.model,
+        dev.backend_label()
     );
 
     let rx_dev = Arc::clone(&dev);

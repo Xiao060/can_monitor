@@ -9,7 +9,7 @@
 - **多屏与高分屏工作台**：`dockview` 窗口内自由分屏与布局记忆、任意子窗口一键弹出为**独立系统窗口**（支持拖拽至副屏、窗口置顶、跨屏状态联动与一键归位），以及全局字体缩放（`80%–180%`）与独立菜单/标签栏尺寸预设。
 - **多品牌分析仪与通道管理**：
   - **智嵌 ZQWL 系列**：自动识别 `VID:PID=3562:0100..0105`，支持经典 CAN（5k–1M）与 CAN-FD+BRS（最高 5M/64B）、60 MHz 自定义波特率/采样点自动求解、一键波特率探测、默认免写 Flash 启动、USB 拔插断线自动重连、**CAN0 ↔ CAN1 软件透传中继**。
-  - **同星智能 TOSUN TSMaster 硬件 (`tsmaster://`)**：零编译期 SDK 依赖，运行时动态加载官方 `libTSCAN`（Linux 自动搜索 `libTSCANApiOnLinux.so` + `libTSH.so`，Windows 自动搜索已安装 TSMaster 目录及 `libTSCAN.dll` + `libTSH.dll`，支持 `TSCAN_LIB_PATH` 环境变量覆盖）；原生支持 1/2/4 通道自适应（`CAN0..CAN3` 对应硬件丝印 `CAN1..CAN4`）、经典 CAN / ISO CAN-FD+BRS（实测 1M/5M 64B 零丢帧）、逐通道 120Ω 内置终端电阻开关与一键波特率探测，并内置针对现代 Linux `glibc >= 2.34` 下 `libTSH.so` 崩溃缺陷的防护。
+  - **同星智能 TOSUN TSMaster 硬件 (`tsmaster://`)**：**内置纯 Rust 原生 USB HID 驱动，开箱即用、零外部 `.dll`/`.so` 安装**（Linux 通过内核 `/dev/hidrawX` 直连并支持自动恢复被占用的 `usbhid`，Windows 通过系统自带 `hid.dll` + `setupapi.dll` 直连），完整支持 TC1011/TC1012/TC1013/TC1014/TC1016（`TOSUN HS CANFD4.LIN2`）/TC1017/TC1018/TC1026/TC1034/TC1113/TC1114 等主流 CAN-FD 硬件的 1/2/4 通道自适应、经典 CAN / ISO CAN-FD+BRS（实测 1M/5M 64B >5,000 fps 零丢帧）、40 MHz 位时序求解、逐通道 120Ω 内置终端电阻开关与一键波特率探测；如接入老旧非 CAN-FD 型号（或设置 `TSCAN_FORCE_LIB=1`），自动无缝回退至动态加载的官方 `libTSCAN`。
   - **PEAK PCAN-USB / 通用 SocketCAN**：Linux 下原生支持 `PF_CAN` / `CAN_RAW`（自动识别 `VID:PID=0C72:000C` `PCAN-USB`、`PCAN-USB FD`、Kvaser、Candlelight/`gs_usb`、`vcan*` 等 `socketcan://can*` 接口，含内核级滤波、错误帧 `BusState/TEC/REC` 与 Polkit 波特率拉起）；Windows 下自动动态加载 `PCANBasic.dll` 支持 `pcan://PCAN_USBBUS1..8`。
   - **离线仿真**：内置 20,000 fps Mock 虚拟压测模式。
 - **监控与合并显示**：百万级虚拟滚动 Trace 视图、按 `(通道+ID+类型)` 聚合的合并显示与 64B 变化字节渐隐高亮、硬件 14 组 ID+Mask 滤波 + 软件区间/黑名单/Payload 通配符过滤、关键字高亮上下跳转。
@@ -35,9 +35,9 @@
 chmod +x scripts/install-udev.sh
 ./scripts/install-udev.sh
 ```
-> **TOSUN TSMaster 运行时驱动库**：
-> - **Windows**：已安装 TSMaster 时自动从 `C:\Program Files (x86)\TOSUN\TSMaster\bin64`（或 `Program Files` / `bin`）加载 `libTSCAN.dll` + `libTSH.dll`，也可将二者放入程序同目录或 `./libs/tsmaster/`。
-> - **Linux**：从官方 [`TOSUN-Shanghai/libTSCANDemos`](https://github.com/TOSUN-Shanghai/libTSCANDemos) 获取 `lib/linux/libTSCANApiOnLinux.so` 与 `lib/linux/libTSH.so`，放入 `./libs/tsmaster/`、`/usr/local/lib/` 或通过 `TSCAN_LIB_PATH` 环境变量指定目录。
+> **TOSUN TSMaster 硬件说明（零外部库开箱即用）**：
+> - **默认原生模式**：主流同星 CAN-FD USB 分析仪（TC1011/TC1012/TC1013/TC1014/TC1016/TC1026/TC1034/TC1113/TC1114 等）已内置纯 Rust 原生 USB HID 驱动，**Linux 与 Windows 均无需安装 TSMaster 或任何 `.so`/`.dll`**（Linux 仅需执行上方一次性 `install-udev.sh` 授予 `VID=5453` 读写权限）。
+> - **可选 `libTSCAN` 自动兜底**：仅当接入极少数早期经典 CAN 型号（如 SJA1000/MCP2515/MCP2517）或显式设置 `TSCAN_FORCE_LIB=1` 时，程序会自动尝试从已安装 TSMaster 目录、`./libs/tsmaster/`、`/usr/local/lib/` 或 `TSCAN_LIB_PATH` 动态加载 `libTSCAN.dll`/`libTSCANApiOnLinux.so`（+ `libTSH`）。
 
 ### 2. 开发模式运行
 ```bash

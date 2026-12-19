@@ -7,6 +7,7 @@ pub mod protocol;
 pub mod replay;
 pub mod session;
 pub mod socketcan;
+pub mod tosun_hid;
 pub mod transport;
 pub mod tsmaster;
 

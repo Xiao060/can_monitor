@@ -812,7 +812,7 @@ impl CanSession {
             let info = dev.info.clone();
             self.device_info = Some(DeviceInfo {
                 model: info.model.clone(),
-                firmware: format!("TOSUN libTSCAN ({}ch)", info.channel_count),
+                firmware: dev.backend_label(),
             });
             self.hw_serial = info
                 .serial
@@ -1762,7 +1762,7 @@ impl CanSession {
             }
         }
         if let Some(ConnectedBackend::TsMaster(ref dev)) = self.backend {
-            dev.clear_buffers(self.channel_count);
+            dev.stop_channels(self.channel_count);
         }
         let mut st = self.stats.lock().unwrap();
         st.running = false;

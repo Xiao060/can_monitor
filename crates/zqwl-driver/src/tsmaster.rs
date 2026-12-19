@@ -1,19 +1,21 @@
-//! Dynamic `libTSCAN` backend for TOSUN TSMaster USB CAN / CAN-FD analyzers (`VID 0x5453`).
+//! TOSUN TSMaster USB CAN / CAN-FD analyzer backend (`VID 0x5453`).
 //!
-//! Supports TOSUN hardware cross-platform with zero compile-time SDK dependency:
-//! - Linux: dynamically loads `libTSCANApiOnLinux.so` (+ sibling `libTSH.so`) at runtime via `dlopen`.
-//! - Windows: dynamically loads `libTSCAN.dll` (+ sibling `libTSH.dll`) at runtime via `LoadLibraryA`,
-//!   auto-discovering standard TSMaster installation folders as well as `TSCAN_LIB_PATH` / `./libs/`.
-//!
-//! Supports multi-channel TOSUN analyzers (1ch / 2ch / 4ch CAN & CAN-FD, e.g. TC1011, TC1014,
-//! TC1016 / `TOSUN HS CANFD4.LIN2`, TC1026, TC1034, etc.) with ISO CAN-FD, BRS, and internal 120Ω
-//! termination resistor control.
+//! **Native-first + automatic `libTSCAN` fallback**:
+//! 1. **Built-in pure-Rust USB HID driver (`tosun_hid`)**: works out of the box on both Linux
+//!    (`/dev/hidrawX`) and Windows (`hid.dll` + `setupapi.dll`) with **zero external `.so`/`.dll`
+//!    SDK installation** for all modern TOSUN CAN-FD analyzers (TC1011, TC1012, TC1013, TC1014,
+//!    TC1016 / `TOSUN HS CANFD4.LIN2`, TC1017, TC1018, TC1026, TC1034, TC1113, TC1114, etc.).
+//! 2. **Dynamic `libTSCAN` fallback**: if an older/uncommon TOSUN model is connected (e.g. legacy
+//!    SJA1000/MCP2515/MCP2517 hardware) or `TSCAN_FORCE_LIB=1` is set, seamlessly loads
+//!    `libTSCANApiOnLinux.so` / `libTSCAN.dll` at runtime if installed.
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use zqwl_core::{BusState, CanFrame, DeviceKind, FrameDirection};
+
+use crate::tosun_hid::{NativeOpenError, TosunHidDevice, enumerate_native_tosun_devices};
 
 pub const TSMASTER_PREFIX: &str = "tsmaster://";
 pub const TOSUN_USB_VID: u16 = 0x5453;
@@ -838,14 +840,53 @@ fn format_device_label(model: &str, kind: DeviceKind, serial: Option<&str>) -> S
     }
 }
 
+fn force_lib_tscan() -> bool {
+    matches!(
+        std::env::var("TSCAN_FORCE_LIB").ok().as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
 /// Scans online TOSUN TSMaster USB analyzers.
+///
+/// Prefers pure-Rust native OS HID enumeration (zero `.so`/`.dll` loaded). Only queries
+/// `libTSCAN` if `TSCAN_FORCE_LIB=1` is set or no native HID TOSUN devices were discovered.
 pub fn scan_tsmaster_devices() -> Vec<TsMasterDeviceInfo> {
+    let mut out: Vec<TsMasterDeviceInfo> = Vec::new();
+
+    // 1. Pure-Rust native HID enumeration (Linux sysfs/hidraw + Windows SetupAPI/HidD)
+    if !force_lib_tscan() {
+        for (idx, d) in enumerate_native_tosun_devices().into_iter().enumerate() {
+            let (kind, channel_count, supports_fd) = infer_tosun_capabilities(&d.product);
+            let port_name = match d.serial.as_deref() {
+                Some(sn) if !sn.is_empty() => format!("{TSMASTER_PREFIX}{sn}"),
+                _ => format!("{TSMASTER_PREFIX}index-{idx}"),
+            };
+            let label = format_device_label(&d.product, kind, d.serial.as_deref());
+            out.push(TsMasterDeviceInfo {
+                port_name,
+                label,
+                manufacturer: d.manufacturer,
+                model: d.product,
+                serial: d.serial,
+                vid: d.vid,
+                pid: d.pid,
+                kind,
+                channel_count,
+                supports_fd,
+                usb_dev_path: d.usb_dev_path,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 2. Fallback: dynamic libTSCAN enumeration (only when native HID found nothing or forced)
     let _guard = TSCAN_LIFECYCLE_LOCK.lock().unwrap();
 
     #[cfg(target_os = "linux")]
     let sysfs_list = scan_linux_sysfs_tosun();
-
-    let mut out: Vec<TsMasterDeviceInfo> = Vec::new();
 
     if let Ok(api) = load_api() {
         let mut count: u32 = 0;
@@ -863,7 +904,6 @@ pub fn scan_tsmaster_devices() -> Vec<TsMasterDeviceInfo> {
                 let mut pid = 0x0001u16;
                 let mut usb_dev_path: Option<String> = None;
 
-                // Enrich missing fields (e.g. when Linux USB node lacks write permission before udev rule)
                 #[cfg(target_os = "linux")]
                 {
                     let matched = if let Some(ref sn) = serial {
@@ -915,8 +955,6 @@ pub fn scan_tsmaster_devices() -> Vec<TsMasterDeviceInfo> {
         }
     }
 
-    // On Linux, if `libTSCANApiOnLinux.so` was not loaded yet, still expose USB-detected TOSUN devices
-    // so the user sees the plugged-in analyzer and gets an actionable error when connecting.
     #[cfg(target_os = "linux")]
     if out.is_empty() && !sysfs_list.is_empty() {
         for (idx, s) in sysfs_list.into_iter().enumerate() {
@@ -945,23 +983,28 @@ pub fn scan_tsmaster_devices() -> Vec<TsMasterDeviceInfo> {
     out
 }
 
-/// Live connected handle to a TOSUN TSMaster hardware analyzer.
-pub struct TsMasterDevice {
-    handle: usize,
-    pub info: TsMasterDeviceInfo,
-    io_lock: Mutex<()>,
+enum TsMasterBackend {
+    Native(TosunHidDevice),
+    LibTsCan { handle: usize, io_lock: Mutex<()> },
 }
 
-// `libTSCAN` device handle is an opaque process-level identifier safe to use from RX/TX threads.
+/// Live connected handle to a TOSUN TSMaster hardware analyzer (Native HID or `libTSCAN` fallback).
+pub struct TsMasterDevice {
+    backend: TsMasterBackend,
+    pub info: TsMasterDeviceInfo,
+}
+
 unsafe impl Send for TsMasterDevice {}
 unsafe impl Sync for TsMasterDevice {}
 
 impl Drop for TsMasterDevice {
     fn drop(&mut self) {
-        let _guard = TSCAN_LIFECYCLE_LOCK.lock().unwrap();
-        if let Ok(api) = load_api() {
-            unsafe {
-                let _ = (api.disconnect_by_handle)(self.handle);
+        if let TsMasterBackend::LibTsCan { handle, .. } = self.backend {
+            let _guard = TSCAN_LIFECYCLE_LOCK.lock().unwrap();
+            if let Ok(api) = load_api() {
+                unsafe {
+                    let _ = (api.disconnect_by_handle)(handle);
+                }
             }
         }
     }
@@ -969,43 +1012,138 @@ impl Drop for TsMasterDevice {
 
 impl TsMasterDevice {
     pub fn open(port_name: &str) -> Result<Self, String> {
-        let scanned = scan_tsmaster_devices();
-        let target_key = port_name.strip_prefix(TSMASTER_PREFIX).unwrap_or(port_name);
-        let mut info = scanned
-            .into_iter()
-            .find(|d| {
-                d.port_name.eq_ignore_ascii_case(port_name)
-                    || d.serial
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(target_key))
-            })
-            .unwrap_or_else(|| TsMasterDeviceInfo {
-                port_name: port_name.to_string(),
-                label: format!("TOSUN TSMaster ({target_key})"),
-                manufacturer: "TOSUN".into(),
-                model: "TOSUN TSMaster Analyzer".into(),
-                serial: if target_key.is_empty() || target_key.starts_with("index-") {
-                    None
-                } else {
-                    Some(target_key.to_string())
-                },
-                vid: TOSUN_USB_VID,
-                pid: 0x0001,
-                kind: DeviceKind::CanFd4Ch,
-                channel_count: 4,
-                supports_fd: true,
-                usb_dev_path: None,
-            });
+        let mut native_err: Option<NativeOpenError> = None;
 
+        // 1. Try pure-Rust native USB HID first (zero external .so/.dll required).
+        if !force_lib_tscan() {
+            match TosunHidDevice::open(port_name) {
+                Ok(native) => {
+                    let info = native.info.clone();
+                    return Ok(Self {
+                        backend: TsMasterBackend::Native(native),
+                        info,
+                    });
+                }
+                Err(NativeOpenError::PermissionDenied(msg)) => {
+                    return Err(msg);
+                }
+                Err(err) => {
+                    native_err = Some(err);
+                }
+            }
+        }
+
+        // 2. Automatic fallback to dynamic `libTSCAN` (for legacy/non-HID TOSUN hardware or forced).
+        match Self::open_via_libtscan(port_name) {
+            Ok(dev) => Ok(dev),
+            Err(lib_err) => match native_err {
+                Some(NativeOpenError::UnsupportedModel(msg)) => {
+                    Err(format!("{msg}；但回退 libTSCAN 失败: {lib_err}"))
+                }
+                Some(NativeOpenError::Transport(msg)) => {
+                    Err(format!("TOSUN 原生 HID 打开失败 ({msg})，且未启用 libTSCAN 回退 ({lib_err})"))
+                }
+                Some(NativeOpenError::NotFound(msg)) => {
+                    if load_api().is_ok() {
+                        Err(lib_err)
+                    } else {
+                        Err(msg)
+                    }
+                }
+                Some(NativeOpenError::PermissionDenied(msg)) => Err(msg),
+                None => Err(lib_err),
+            },
+        }
+    }
+
+    fn open_via_libtscan(port_name: &str) -> Result<Self, String> {
         let api = load_api()?;
         let _guard = TSCAN_LIFECYCLE_LOCK.lock().unwrap();
 
-        // Ensure libTSCAN's internal enumeration table is fresh before tscan_connect.
+        #[cfg(target_os = "linux")]
+        let sysfs_list = scan_linux_sysfs_tosun();
+
+        let target_key = port_name.strip_prefix(TSMASTER_PREFIX).unwrap_or(port_name);
+
         let mut dev_count: u32 = 0;
         let _ = unsafe { (api.scan_devices)(&mut dev_count) };
         if dev_count == 0 {
             return Err("未扫描到在线的 TOSUN TSMaster USB 硬件，请检查 USB 连接".into());
         }
+
+        let mut info = TsMasterDeviceInfo {
+            port_name: port_name.to_string(),
+            label: format!("TOSUN TSMaster ({target_key})"),
+            manufacturer: "TOSUN".into(),
+            model: "TOSUN TSMaster Analyzer".into(),
+            serial: if target_key.is_empty()
+                || target_key.starts_with("index-")
+                || target_key.parse::<usize>().is_ok()
+            {
+                None
+            } else {
+                Some(target_key.to_string())
+            },
+            vid: TOSUN_USB_VID,
+            pid: 0x0001,
+            kind: DeviceKind::CanFd4Ch,
+            channel_count: 4,
+            supports_fd: true,
+            usb_dev_path: None,
+        };
+
+        for idx in 0..dev_count {
+            let mut mfg_p: *const c_char = std::ptr::null();
+            let mut prod_p: *const c_char = std::ptr::null();
+            let mut sn_p: *const c_char = std::ptr::null();
+            let _ = unsafe { (api.get_device_info)(idx, &mut mfg_p, &mut prod_p, &mut sn_p) };
+            let mfg = unsafe { c_ptr_to_opt_string(mfg_p) };
+            let prod = unsafe { c_ptr_to_opt_string(prod_p) };
+            let serial = unsafe { c_ptr_to_opt_string(sn_p) };
+            let matches = idx == 0
+                || serial
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(target_key));
+            if matches {
+                if let Some(m) = mfg {
+                    info.manufacturer = m;
+                }
+                if let Some(p) = prod {
+                    let (kind, ch, fd) = infer_tosun_capabilities(&p);
+                    info.model = p;
+                    info.kind = kind;
+                    info.channel_count = ch;
+                    info.supports_fd = fd;
+                }
+                if serial.is_some() {
+                    info.serial = serial;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(s) = sysfs_list.get(idx as usize) {
+                    info.vid = s.vid;
+                    info.pid = s.pid;
+                    info.usb_dev_path = s.usb_dev_path.clone();
+                    if info.model == "TOSUN TSMaster Analyzer" {
+                        let (kind, ch, fd) = infer_tosun_capabilities(&s.product);
+                        info.model = s.product.clone();
+                        info.kind = kind;
+                        info.channel_count = ch;
+                        info.supports_fd = fd;
+                    }
+                    if info.serial.is_none() {
+                        info.serial = s.serial.clone();
+                    }
+                }
+                if info
+                    .serial
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(target_key))
+                {
+                    break;
+                }
+            }
+        }
+        info.label = format_device_label(&info.model, info.kind, info.serial.as_deref());
 
         let mut handle: usize = 0;
         let rc = if let Some(ref sn) = info.serial
@@ -1014,7 +1152,6 @@ impl TsMasterDevice {
         {
             let c_sn = CString::new(sn.as_str()).map_err(|_| "invalid serial".to_string())?;
             let r = unsafe { (api.connect)(c_sn.as_ptr(), &mut handle) };
-            // If libTSCAN enumeration lacked string descriptor access, retry default connect.
             if r != ERR_OK && r != ERR_ALREADY_CONNECTED {
                 let mut h2: usize = 0;
                 let r2 = unsafe { (api.connect)(std::ptr::null(), &mut h2) };
@@ -1056,8 +1193,6 @@ impl TsMasterDevice {
             ));
         }
 
-        // If the library exports `tscan_get_can_channel_count` (Windows / newer Linux builds),
-        // query exact hardware CAN channel count directly from firmware.
         if let Some(get_ch_cnt) = api.get_can_channel_count {
             let mut ch_cnt: i32 = 0;
             if unsafe { get_ch_cnt(handle, &mut ch_cnt) } == ERR_OK && (1..=4).contains(&ch_cnt) {
@@ -1074,10 +1209,25 @@ impl TsMasterDevice {
         }
 
         Ok(Self {
-            handle,
+            backend: TsMasterBackend::LibTsCan {
+                handle,
+                io_lock: Mutex::new(()),
+            },
             info,
-            io_lock: Mutex::new(()),
         })
+    }
+
+    pub fn is_native(&self) -> bool {
+        matches!(self.backend, TsMasterBackend::Native(_))
+    }
+
+    pub fn backend_label(&self) -> String {
+        match &self.backend {
+            TsMasterBackend::Native(native) => native.backend_label(),
+            TsMasterBackend::LibTsCan { .. } => {
+                format!("TOSUN libTSCAN ({}ch)", self.info.channel_count)
+            }
+        }
     }
 
     pub fn configure_channel(
@@ -1088,91 +1238,115 @@ impl TsMasterDevice {
         listen_only: bool,
         enable_120_ohm: bool,
     ) -> Result<(), String> {
-        let api = load_api()?;
-        let _io = self.io_lock.lock().unwrap();
-        let eff_120 = match std::env::var("TSCAN_120OHM").ok().as_deref() {
-            Some("0" | "false" | "off" | "none") => false,
-            Some("1" | "true" | "on" | "all") => true,
-            Some("ch0") => channel == 0,
-            Some("ch1") => channel == 1,
-            _ => enable_120_ohm,
-        };
-        let term = if eff_120 { 1u32 } else { 0u32 };
-        let rc = if self.info.supports_fd {
-            let mode = if listen_only {
-                LFDM_ACK_OFF
-            } else {
-                LFDM_NORMAL
-            };
-            unsafe {
-                (api.config_canfd_by_baudrate)(
-                    self.handle,
-                    channel as i32,
-                    arb_kbps as f64,
-                    data_kbps as f64,
-                    LFDT_ISO_CAN,
-                    mode,
-                    term,
-                )
+        match &self.backend {
+            TsMasterBackend::Native(native) => {
+                native.configure_channel(channel, arb_kbps, data_kbps, listen_only, enable_120_ohm)
             }
-        } else {
-            unsafe {
-                (api.config_can_by_baudrate)(self.handle, channel as i32, arb_kbps as f64, term)
+            TsMasterBackend::LibTsCan { handle, io_lock } => {
+                let api = load_api()?;
+                let _io = io_lock.lock().unwrap();
+                let eff_120 = match std::env::var("TSCAN_120OHM").ok().as_deref() {
+                    Some("0" | "false" | "off" | "none") => false,
+                    Some("1" | "true" | "on" | "all") => true,
+                    Some("ch0") => channel == 0,
+                    Some("ch1") => channel == 1,
+                    _ => enable_120_ohm,
+                };
+                let term = if eff_120 { 1u32 } else { 0u32 };
+                let rc = if self.info.supports_fd {
+                    let mode = if listen_only {
+                        LFDM_ACK_OFF
+                    } else {
+                        LFDM_NORMAL
+                    };
+                    unsafe {
+                        (api.config_canfd_by_baudrate)(
+                            *handle,
+                            channel as i32,
+                            arb_kbps as f64,
+                            data_kbps as f64,
+                            LFDT_ISO_CAN,
+                            mode,
+                            term,
+                        )
+                    }
+                } else {
+                    unsafe {
+                        (api.config_can_by_baudrate)(*handle, channel as i32, arb_kbps as f64, term)
+                    }
+                };
+                if rc != ERR_OK {
+                    return Err(format!(
+                        "TOSUN CAN{} 配置波特率 ({arb_kbps}k/{data_kbps}k) 失败: error={rc} ({})",
+                        channel,
+                        tscan_error_text(rc)
+                    ));
+                }
+                unsafe {
+                    let _ = (api.clear_canfd_buffers)(*handle, channel as i32);
+                }
+                Ok(())
             }
-        };
-        if rc != ERR_OK {
-            return Err(format!(
-                "TOSUN CAN{} 配置波特率 ({arb_kbps}k/{data_kbps}k) 失败: error={rc} ({})",
-                channel,
-                tscan_error_text(rc)
-            ));
         }
-        unsafe {
-            let _ = (api.clear_canfd_buffers)(self.handle, channel as i32);
-        }
-        Ok(())
     }
 
     pub fn clear_buffers(&self, channel_count: u8) {
-        if let Ok(api) = load_api() {
-            let _io = self.io_lock.lock().unwrap();
-            for ch in 0..channel_count {
-                unsafe {
-                    let _ = (api.clear_canfd_buffers)(self.handle, ch as i32);
+        match &self.backend {
+            TsMasterBackend::Native(native) => native.clear_buffers(),
+            TsMasterBackend::LibTsCan { handle, io_lock } => {
+                if let Ok(api) = load_api() {
+                    let _io = io_lock.lock().unwrap();
+                    for ch in 0..channel_count {
+                        unsafe {
+                            let _ = (api.clear_canfd_buffers)(*handle, ch as i32);
+                        }
+                    }
                 }
             }
         }
     }
 
+    pub fn stop_channels(&self, channel_count: u8) {
+        match &self.backend {
+            TsMasterBackend::Native(native) => native.stop_channels(),
+            TsMasterBackend::LibTsCan { .. } => self.clear_buffers(channel_count),
+        }
+    }
+
     pub fn send_frame(&self, frame: &CanFrame) -> Result<(), String> {
-        if frame.channel >= self.info.channel_count {
-            return Err(format!(
-                "通道 CAN{} 超出当前 TOSUN 设备通道数（共 {} 路：CAN0..CAN{}）",
-                frame.channel,
-                self.info.channel_count,
-                self.info.channel_count.saturating_sub(1)
-            ));
-        }
-        let api = load_api()?;
-        let _io = self.io_lock.lock().unwrap();
-        let rc = if frame.is_fd {
-            if !self.info.supports_fd {
-                return Err("当前 TOSUN 经典 CAN 通道不支持 CAN-FD 帧".into());
+        match &self.backend {
+            TsMasterBackend::Native(native) => native.send_frame(frame),
+            TsMasterBackend::LibTsCan { handle, io_lock } => {
+                if frame.channel >= self.info.channel_count {
+                    return Err(format!(
+                        "通道 CAN{} 超出当前 TOSUN 设备通道数（共 {} 路：CAN0..CAN{}）",
+                        frame.channel,
+                        self.info.channel_count,
+                        self.info.channel_count.saturating_sub(1)
+                    ));
+                }
+                let api = load_api()?;
+                let _io = io_lock.lock().unwrap();
+                let rc = if frame.is_fd {
+                    if !self.info.supports_fd {
+                        return Err("当前 TOSUN 经典 CAN 通道不支持 CAN-FD 帧".into());
+                    }
+                    let msg = encode_tlib_canfd(frame);
+                    unsafe { (api.transmit_canfd_async)(*handle, &msg) }
+                } else {
+                    let msg = encode_tlib_can(frame)?;
+                    unsafe { (api.transmit_can_async)(*handle, &msg) }
+                };
+                if rc != ERR_OK {
+                    return Err(format!(
+                        "TOSUN CAN{} 发送失败: error={rc} ({})",
+                        frame.channel,
+                        tscan_error_text(rc)
+                    ));
+                }
+                Ok(())
             }
-            let msg = encode_tlib_canfd(frame);
-            unsafe { (api.transmit_canfd_async)(self.handle, &msg) }
-        } else {
-            let msg = encode_tlib_can(frame)?;
-            unsafe { (api.transmit_can_async)(self.handle, &msg) }
-        };
-        if rc != ERR_OK {
-            return Err(format!(
-                "TOSUN CAN{} 发送失败: error={rc} ({})",
-                frame.channel,
-                tscan_error_text(rc)
-            ));
         }
-        Ok(())
     }
 
     /// Drains all currently queued RX CAN/CAN-FD frames across enabled channels.
@@ -1182,49 +1356,54 @@ impl TsMasterDevice {
         timestamp_us: u64,
         out: &mut Vec<TsMasterEvent>,
     ) -> Result<usize, String> {
-        let api = load_api()?;
-        let _io = self.io_lock.lock().unwrap();
-        let mut buf = [TLibCanFd::default(); 256];
-        let mut total = 0usize;
+        match &self.backend {
+            TsMasterBackend::Native(native) => native.receive_batch(enabled, timestamp_us, out),
+            TsMasterBackend::LibTsCan { handle, io_lock } => {
+                let api = load_api()?;
+                let _io = io_lock.lock().unwrap();
+                let mut buf = [TLibCanFd::default(); 256];
+                let mut total = 0usize;
 
-        for (ch, &en) in enabled
-            .iter()
-            .enumerate()
-            .take(self.info.channel_count as usize)
-        {
-            if !en {
-                continue;
-            }
-            loop {
-                let mut count: i32 = buf.len() as i32;
-                let rc = unsafe {
-                    (api.receive_canfd_msgs)(
-                        self.handle,
-                        buf.as_mut_ptr(),
-                        &mut count,
-                        ch as u8,
-                        ONLY_RX_MESSAGES,
-                    )
-                };
-                if rc != ERR_OK && rc != ERR_RX_BUFFER_EMPTY {
-                    return Err(format!(
-                        "TOSUN CAN{ch} 接收失败: error={rc} ({})",
-                        tscan_error_text(rc)
-                    ));
-                }
-                let n = count.clamp(0, buf.len() as i32) as usize;
-                for raw in &buf[..n] {
-                    if let Some(ev) = decode_tlib_canfd(raw, timestamp_us) {
-                        out.push(ev);
-                        total += 1;
+                for (ch, &en) in enabled
+                    .iter()
+                    .enumerate()
+                    .take(self.info.channel_count as usize)
+                {
+                    if !en {
+                        continue;
+                    }
+                    loop {
+                        let mut count: i32 = buf.len() as i32;
+                        let rc = unsafe {
+                            (api.receive_canfd_msgs)(
+                                *handle,
+                                buf.as_mut_ptr(),
+                                &mut count,
+                                ch as u8,
+                                ONLY_RX_MESSAGES,
+                            )
+                        };
+                        if rc != ERR_OK && rc != ERR_RX_BUFFER_EMPTY {
+                            return Err(format!(
+                                "TOSUN CAN{ch} 接收失败: error={rc} ({})",
+                                tscan_error_text(rc)
+                            ));
+                        }
+                        let n = count.clamp(0, buf.len() as i32) as usize;
+                        for raw in &buf[..n] {
+                            if let Some(ev) = decode_tlib_canfd(raw, timestamp_us) {
+                                out.push(ev);
+                                total += 1;
+                            }
+                        }
+                        if n < buf.len() {
+                            break;
+                        }
                     }
                 }
-                if n < buf.len() {
-                    break;
-                }
+                Ok(total)
             }
         }
-        Ok(total)
     }
 }
 
