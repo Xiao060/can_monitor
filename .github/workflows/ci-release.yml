@@ -1,21 +1,31 @@
-name: CI & Cross-Platform Build (Linux + Windows)
+name: CI & Cross-Platform Release (Linux + Windows)
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
 
+# Minimal default permissions; only the tag-triggered `release` job requests `contents: write`.
 permissions:
-  contents: write
+  contents: read
+
+# Cancel redundant in-progress runs on branch/PR pushes, but never cancel tag releases.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  test-and-bundle:
+  ci:
+    name: Test (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-24.04
+          # Tauri v2 recommends ubuntu-22.04 (glibc 2.35 + libwebkit2gtk-4.1-dev).
+          - platform: ubuntu-22.04
             target: linux
           - platform: windows-latest
             target: windows
@@ -26,7 +36,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux Tauri dependencies
+      - name: Install Linux build dependencies
         if: matrix.target == 'linux'
         run: |
           sudo apt-get update
@@ -34,7 +44,6 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev \
-            patchelf \
             libudev-dev \
             pkg-config
 
@@ -49,8 +58,10 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-${{ matrix.target }}
 
-      - name: Install frontend dependencies & type-check
+      - name: Install frontend dependencies & verify build
         run: |
           npm ci
           npm run build
@@ -58,32 +69,150 @@ jobs:
       - name: Run Rust workspace unit & integration tests
         run: cargo test --workspace
 
-      - name: Build Tauri release bundles
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('CAN Monitor {0}', github.ref_name) || '' }}
-          releaseDraft: true
-          uploadPlainBinary: ${{ matrix.target == 'windows' }}
-          args: --verbose
+  bundle:
+    name: Bundle (${{ matrix.target }})
+    needs: ci
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            target: linux
+          - platform: windows-latest
+            target: windows
 
-      - name: Build headless CLI release binary
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & bundle dependencies
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            libfuse2 \
+            libudev-dev \
+            pkg-config
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bundle-${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # `tauri build` invokes `beforeBuildCommand` (`npm run build`) automatically;
+      # no separate `npm run build` step needed here.
+      - name: Build Tauri release bundles
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run tauri -- build --ci --verbose --features custom-protocol
+
+      - name: Build headless CLI & MCP server release binary
         run: cargo build --release -p can_monitor_cli
 
-      - name: Upload build artifacts
+      - name: Stage Linux release assets
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release-assets
+
+          cp target/release/can_monitor release-assets/can_monitor-linux-x86_64
+          cp target/release/can_monitor_cli release-assets/can_monitor_cli-linux-x86_64
+          cp docs/udev/99-can-monitor.rules release-assets/99-can-monitor.rules
+
+          appimages=(target/release/bundle/appimage/*.AppImage)
+          debs=(target/release/bundle/deb/*.deb)
+          rpms=(target/release/bundle/rpm/*.rpm)
+
+          if (( ${#appimages[@]} == 0 || ${#debs[@]} == 0 || ${#rpms[@]} == 0 )); then
+            echo "Missing expected Linux bundle(s): appimage=${#appimages[@]} deb=${#debs[@]} rpm=${#rpms[@]}" >&2
+            exit 1
+          fi
+
+          cp "${appimages[@]}" "${debs[@]}" "${rpms[@]}" release-assets/
+          ls -lh release-assets/
+
+      - name: Stage Windows release assets
+        if: matrix.target == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release-assets
+
+          cp target/release/can_monitor.exe release-assets/can_monitor-windows-x86_64.exe
+          cp target/release/can_monitor_cli.exe release-assets/can_monitor_cli-windows-x86_64.exe
+
+          nsis=(target/release/bundle/nsis/*.exe)
+          msi=(target/release/bundle/msi/*.msi)
+
+          if (( ${#nsis[@]} == 0 || ${#msi[@]} == 0 )); then
+            echo "Missing expected Windows bundle(s): nsis=${#nsis[@]} msi=${#msi[@]}" >&2
+            exit 1
+          fi
+
+          cp "${nsis[@]}" "${msi[@]}" release-assets/
+          ls -lh release-assets/
+
+      - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
         with:
           name: can_monitor-${{ matrix.target }}
-          path: |
-            target/release/can_monitor
-            target/release/can_monitor.exe
-            target/release/can_monitor_cli
-            target/release/can_monitor_cli.exe
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/deb/*.deb
-            target/release/bundle/rpm/*.rpm
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/msi/*.msi
-          if-no-files-found: warn
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish Draft Release
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: can_monitor-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: dist-release
+        run: |
+          set -euo pipefail
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: CAN Monitor ${{ github.ref_name }}
+          draft: true
+          generate_release_notes: true
+          files: dist-release/*
