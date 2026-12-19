@@ -10,7 +10,7 @@ if [[ ! -f "$RULE_SRC" ]]; then
   exit 1
 fi
 
-echo "Installing CAN Monitor (TOSUN TSMaster / ZQWL) udev rules to $RULE_DST (requires sudo)..."
+echo "Installing CAN Monitor (TOSUN TSMaster / Armfly H7-TOOL / ZQWL) udev rules to $RULE_DST (requires sudo)..."
 sudo install -Dm644 "$RULE_SRC" "$RULE_DST"
 sudo udevadm control --reload-rules
 sudo udevadm trigger
