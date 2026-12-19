@@ -882,7 +882,7 @@ mod tests {
                         DataBaud::from_kbps(2000).unwrap(),
                     ),
                 ],
-                enabled: [true, true],
+                enabled: vec![true, true],
                 save_to_flash: false,
             })
             .unwrap();

@@ -26,9 +26,11 @@ use crate::socketcan::{
     query_iface_bitrate_and_up,
 };
 use crate::socketcan::{SOCKETCAN_PREFIX, SocketCanDeviceInfo, scan_socketcan_devices};
+use crate::tsmaster::{TSMASTER_PREFIX, TsMasterDevice, TsMasterEvent, scan_tsmaster_devices};
 use crate::{DriverError, WireEvent, ZqwlPort, scan_zqwl_devices};
 
 pub const MOCK_PORT_ID: &str = "mock://virtual-200u";
+pub const MAX_CHANNELS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,7 +108,7 @@ pub struct SessionStatusDto {
 #[serde(rename_all = "camelCase")]
 pub struct StartChannelsRequest {
     pub channels: Vec<CanChannelConfig>,
-    pub enabled: [bool; 2],
+    pub enabled: Vec<bool>,
     pub save_to_flash: bool,
 }
 
@@ -288,15 +290,15 @@ pub struct BaudDetectResult {
 struct LiveStats {
     connected: bool,
     running: bool,
-    channels: [ChannelLiveStatus; 2],
+    channels: [ChannelLiveStatus; MAX_CHANNELS],
     dropped_bytes: u64,
     heartbeat_count: u64,
     last_error: Option<String>,
     session_start: Instant,
     win_start: Instant,
-    win_rx: [u32; 2],
-    win_tx: [u32; 2],
-    win_airtime_us: [f64; 2],
+    win_rx: [u32; MAX_CHANNELS],
+    win_tx: [u32; MAX_CHANNELS],
+    win_airtime_us: [f64; MAX_CHANNELS],
     load_history: VecDeque<BusLoadSample>,
 }
 
@@ -305,47 +307,33 @@ impl LiveStats {
         Self {
             connected: false,
             running: false,
-            channels: [
-                ChannelLiveStatus {
-                    channel: 0,
-                    enabled: false,
-                    bus_state: BusState::Normal,
-                    arb_kbps: 500,
-                    data_kbps: 2000,
-                    tx_fps: 0,
-                    rx_fps: 0,
-                    bus_load_pct: 0.0,
-                    tec: 0,
-                    rec: 0,
-                },
-                ChannelLiveStatus {
-                    channel: 1,
-                    enabled: false,
-                    bus_state: BusState::Normal,
-                    arb_kbps: 500,
-                    data_kbps: 2000,
-                    tx_fps: 0,
-                    rx_fps: 0,
-                    bus_load_pct: 0.0,
-                    tec: 0,
-                    rec: 0,
-                },
-            ],
+            channels: std::array::from_fn(|ch| ChannelLiveStatus {
+                channel: ch as u8,
+                enabled: false,
+                bus_state: BusState::Normal,
+                arb_kbps: 500,
+                data_kbps: 2000,
+                tx_fps: 0,
+                rx_fps: 0,
+                bus_load_pct: 0.0,
+                tec: 0,
+                rec: 0,
+            }),
             dropped_bytes: 0,
             heartbeat_count: 0,
             last_error: None,
             session_start,
             win_start: Instant::now(),
-            win_rx: [0, 0],
-            win_tx: [0, 0],
-            win_airtime_us: [0.0, 0.0],
+            win_rx: [0; MAX_CHANNELS],
+            win_tx: [0; MAX_CHANNELS],
+            win_airtime_us: [0.0; MAX_CHANNELS],
             load_history: VecDeque::with_capacity(120),
         }
     }
 
     fn record_frame(&mut self, frame: &CanFrame) {
         let ch = frame.channel as usize;
-        if ch < 2 {
+        if ch < MAX_CHANNELS {
             let arb = self.channels[ch].arb_kbps;
             let data = self.channels[ch].data_kbps;
             match frame.direction {
@@ -360,7 +348,7 @@ impl LiveStats {
     fn maybe_roll_window(&mut self) {
         let elapsed_s = self.win_start.elapsed().as_secs_f64();
         if elapsed_s >= 0.5 {
-            for ch in 0..2 {
+            for ch in 0..MAX_CHANNELS {
                 self.channels[ch].rx_fps = (self.win_rx[ch] as f64 / elapsed_s).round() as u32;
                 self.channels[ch].tx_fps = (self.win_tx[ch] as f64 / elapsed_s).round() as u32;
                 let load = (self.win_airtime_us[ch] / (elapsed_s * 1_000_000.0)) * 100.0;
@@ -404,6 +392,7 @@ enum ConnectedBackend {
     Real(ZqwlPort),
     SocketCan(SocketCanDeviceInfo),
     Pcan(PcanDeviceInfo),
+    TsMaster(Arc<TsMasterDevice>),
     Mock,
 }
 
@@ -434,7 +423,7 @@ struct SessionMeta {
     hw_serial: Option<String>,
     channel_count: u8,
     supports_fd: bool,
-    channel_configs: [CanChannelConfig; 2],
+    channel_configs: [CanChannelConfig; MAX_CHANNELS],
 }
 
 /// Lock-free-from-serial-I/O handle for reading status & stats even while connect/autobaud runs.
@@ -453,6 +442,7 @@ impl SessionReader {
         st.maybe_roll_window();
         let meta = self.meta.read().unwrap();
         let store = self.store.read().unwrap();
+        let visible = (meta.channel_count as usize).clamp(2, MAX_CHANNELS);
         SessionStatusDto {
             connected: st.connected,
             running: st.running,
@@ -462,8 +452,8 @@ impl SessionReader {
             hw_serial: meta.hw_serial.clone(),
             channel_count: meta.channel_count,
             supports_fd: meta.supports_fd,
-            channel_configs: meta.channel_configs.to_vec(),
-            channels: st.channels.to_vec(),
+            channel_configs: meta.channel_configs[..visible].to_vec(),
+            channels: st.channels[..visible].to_vec(),
             total_stored: store.len(),
             total_rx: store.total_rx,
             total_tx: store.total_tx,
@@ -477,10 +467,12 @@ impl SessionReader {
     pub fn stats_snapshot(&self) -> StatsSnapshotDto {
         let mut st = self.stats.lock().unwrap();
         st.maybe_roll_window();
+        let meta = self.meta.read().unwrap();
         let store = self.store.read().unwrap();
+        let visible = (meta.channel_count as usize).clamp(2, MAX_CHANNELS);
         StatsSnapshotDto {
-            channels: st.channels.to_vec(),
-            breakdown: store.breakdown().to_vec(),
+            channels: st.channels[..visible].to_vec(),
+            breakdown: store.breakdown()[..visible].to_vec(),
             load_history: st.load_history.iter().copied().collect(),
             top_ids: store.top_active_ids(24),
             dropped_bytes: st.dropped_bytes,
@@ -561,8 +553,8 @@ pub struct CanSession {
     hw_serial: Option<String>,
     channel_count: u8,
     supports_fd: bool,
-    channel_configs: [CanChannelConfig; 2],
-    hw_filters: [Vec<HardwareFilter>; 2],
+    channel_configs: [CanChannelConfig; MAX_CHANNELS],
+    hw_filters: [Vec<HardwareFilter>; MAX_CHANNELS],
     workers: Option<RunningWorkers>,
     periodic_tasks: Vec<PeriodicTxTask>,
     trigger_rules: Arc<Mutex<Vec<TriggerRule>>>,
@@ -579,10 +571,9 @@ impl Default for CanSession {
 impl CanSession {
     pub fn new() -> Self {
         let now = Instant::now();
-        let default_cfgs = [
-            CanChannelConfig::preset(0, ArbBaud::Kbps500, DataBaud::Kbps2000),
-            CanChannelConfig::preset(1, ArbBaud::Kbps500, DataBaud::Kbps2000),
-        ];
+        let default_cfgs: [CanChannelConfig; MAX_CHANNELS] = std::array::from_fn(|ch| {
+            CanChannelConfig::preset(ch as u8, ArbBaud::Kbps500, DataBaud::Kbps2000)
+        });
         Self {
             store: Arc::new(RwLock::new(FrameStore::new(DEFAULT_MAX_FRAMES))),
             dbc: Arc::new(RwLock::new(DbcManager::new())),
@@ -605,7 +596,7 @@ impl CanSession {
             channel_count: 2,
             supports_fd: true,
             channel_configs: default_cfgs,
-            hw_filters: [default_hw_filters(0), default_hw_filters(1)],
+            hw_filters: std::array::from_fn(|ch| default_hw_filters(ch as u8)),
             workers: None,
             periodic_tasks: Vec::new(),
             trigger_rules: Arc::new(Mutex::new(Vec::new())),
@@ -674,6 +665,19 @@ impl CanSession {
                 channel_count: 1,
                 supports_fd: pc.supports_fd,
                 usb_serial: None,
+                is_mock: false,
+            });
+        }
+        for ts in scan_tsmaster_devices() {
+            out.push(DeviceEntry {
+                port_name: ts.port_name,
+                label: ts.label,
+                vid: ts.vid,
+                pid: ts.pid,
+                kind: ts.kind,
+                channel_count: ts.channel_count,
+                supports_fd: ts.supports_fd,
+                usb_serial: ts.serial,
                 is_mock: false,
             });
         }
@@ -803,6 +807,34 @@ impl CanSession {
             return Ok(self.status());
         }
 
+        if port_name.starts_with(TSMASTER_PREFIX) {
+            let dev = Arc::new(TsMasterDevice::open(port_name)?);
+            let info = dev.info.clone();
+            self.device_info = Some(DeviceInfo {
+                model: info.model.clone(),
+                firmware: format!("TOSUN libTSCAN ({}ch)", info.channel_count),
+            });
+            self.hw_serial = info
+                .serial
+                .clone()
+                .or_else(|| Some(format!("USB {:04X}:{:04X}", info.vid, info.pid)));
+            self.channel_count = info.channel_count.clamp(1, MAX_CHANNELS as u8);
+            self.supports_fd = info.supports_fd;
+            self.port_name = Some(info.port_name.clone());
+            self.backend = Some(ConnectedBackend::TsMaster(dev));
+            self.sync_meta();
+
+            let mut st = self.stats.lock().unwrap();
+            *st = LiveStats::new(self.session_start);
+            st.connected = true;
+            for ch in 0..(self.channel_count as usize) {
+                st.channels[ch].arb_kbps = self.channel_configs[ch].effective_arb_kbps();
+                st.channels[ch].data_kbps = self.channel_configs[ch].effective_data_kbps();
+            }
+            drop(st);
+            return Ok(self.status());
+        }
+
         let mut port = ZqwlPort::open(port_name).map_err(|e| e.to_string())?;
         // Stop active channels first; if 0x32 fails with EndpointStalled, fail fast immediately.
         if let Err(e) = port.stop_all_channels() {
@@ -816,7 +848,8 @@ impl CanSession {
         let (cfg0, _) = port.read_can_params(0).map_err(|e| e.to_string())?;
         let (cfg1, _) = port.read_can_params(1).map_err(|e| e.to_string())?;
 
-        self.channel_configs = [cfg0, cfg1];
+        self.channel_configs[0] = cfg0;
+        self.channel_configs[1] = cfg1;
         self.device_info = Some(info);
         self.hw_serial = Some(
             sn.iter()
@@ -865,8 +898,8 @@ impl CanSession {
     }
 
     pub fn read_hw_filters(&mut self, channel: u8) -> Result<HwFilterConfigDto, String> {
-        if channel > 1 {
-            return Err("invalid channel (expected 0 or 1)".into());
+        if channel as usize >= MAX_CHANNELS {
+            return Err(format!("invalid channel (expected 0..={})", MAX_CHANNELS - 1));
         }
         if self.workers.is_some() {
             return Err("请先停止通道后再读取硬件滤波器".into());
@@ -889,13 +922,16 @@ impl CanSession {
                     filters,
                 })
             }
-            Some(ConnectedBackend::Mock | ConnectedBackend::SocketCan(_) | ConnectedBackend::Pcan(_)) => {
-                Ok(HwFilterConfigDto {
-                    channel,
-                    master_enable: self.channel_configs[channel as usize].filter_master_enable,
-                    filters: self.hw_filters[channel as usize].clone(),
-                })
-            }
+            Some(
+                ConnectedBackend::Mock
+                | ConnectedBackend::SocketCan(_)
+                | ConnectedBackend::Pcan(_)
+                | ConnectedBackend::TsMaster(_),
+            ) => Ok(HwFilterConfigDto {
+                channel,
+                master_enable: self.channel_configs[channel as usize].filter_master_enable,
+                filters: self.hw_filters[channel as usize].clone(),
+            }),
             None => Err("device is not connected".into()),
         }
     }
@@ -903,8 +939,8 @@ impl CanSession {
     /// Writes 14 hardware filter groups cleanly, packing enabled groups from index 0
     /// because ZQWL V1.05 firmware stops scanning filters at the first disabled group.
     pub fn apply_hw_filters(&mut self, cfg: HwFilterConfigDto) -> Result<HwFilterConfigDto, String> {
-        if cfg.channel > 1 {
-            return Err("invalid channel (expected 0 or 1)".into());
+        if cfg.channel as usize >= MAX_CHANNELS {
+            return Err(format!("invalid channel (expected 0..={})", MAX_CHANNELS - 1));
         }
         if self.workers.is_some() {
             return Err("请先停止通道后再写入硬件滤波器".into());
@@ -957,13 +993,16 @@ impl CanSession {
                     filters: normalized,
                 })
             }
-            Some(ConnectedBackend::Mock | ConnectedBackend::SocketCan(_) | ConnectedBackend::Pcan(_)) => {
-                Ok(HwFilterConfigDto {
-                    channel: ch,
-                    master_enable: effective_master,
-                    filters: normalized,
-                })
-            }
+            Some(
+                ConnectedBackend::Mock
+                | ConnectedBackend::SocketCan(_)
+                | ConnectedBackend::Pcan(_)
+                | ConnectedBackend::TsMaster(_),
+            ) => Ok(HwFilterConfigDto {
+                channel: ch,
+                master_enable: effective_master,
+                filters: normalized,
+            }),
             None => Err("device is not connected".into()),
         }
     }
@@ -973,8 +1012,11 @@ impl CanSession {
         channel: u8,
         timeout_per_step_ms: u64,
     ) -> Result<BaudDetectResult, String> {
-        if channel > 1 {
-            return Err("invalid channel (expected 0 or 1)".into());
+        if channel >= self.channel_count.max(1) || channel as usize >= MAX_CHANNELS {
+            return Err(format!(
+                "invalid channel CAN{channel} (device supports CAN0..CAN{})",
+                self.channel_count.saturating_sub(1)
+            ));
         }
         if self.workers.is_some() {
             return Err("请先停止通道后再执行波特率探测".into());
@@ -1168,6 +1210,69 @@ impl CanSession {
                     tested_kbps: tested,
                 })
             }
+            Some(ConnectedBackend::TsMaster(dev)) => {
+                let mut enabled_mask = [false; MAX_CHANNELS];
+                enabled_mask[channel as usize] = true;
+                let mut events = Vec::with_capacity(64);
+                for baud in candidates {
+                    tested.push(baud.kbps());
+                    if dev
+                        .configure_channel(
+                            channel,
+                            baud.kbps(),
+                            2000,
+                            true,
+                            self.channel_configs[channel as usize].term_120_ohm,
+                        )
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let deadline = Instant::now() + Duration::from_millis(step_ms);
+                    let mut rx_frames = 0u32;
+                    let mut had_error = false;
+                    while Instant::now() < deadline {
+                        events.clear();
+                        if dev.receive_batch(&enabled_mask, 0, &mut events).is_ok() {
+                            for ev in &events {
+                                match ev {
+                                    TsMasterEvent::Frame(f) if f.channel == channel => {
+                                        rx_frames += 1;
+                                    }
+                                    TsMasterEvent::BusError { channel: c, .. } if *c == channel => {
+                                        had_error = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if rx_frames >= 2 && !had_error {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    if rx_frames > 0 && !had_error {
+                        self.channel_configs[channel as usize].use_custom_baud = false;
+                        self.channel_configs[channel as usize].arb_baud = baud;
+                        return Ok(BaudDetectResult {
+                            channel,
+                            found: true,
+                            arb_baud: Some(baud),
+                            arb_kbps: Some(baud.kbps()),
+                            rx_frames,
+                            tested_kbps: tested,
+                        });
+                    }
+                }
+                Ok(BaudDetectResult {
+                    channel,
+                    found: false,
+                    arb_baud: None,
+                    arb_kbps: None,
+                    rx_frames: 0,
+                    tested_kbps: tested,
+                })
+            }
             None => Err("device is not connected".into()),
         }
     }
@@ -1182,7 +1287,7 @@ impl CanSession {
         self.stop_channels();
 
         for cfg in &req.channels {
-            if (cfg.channel as usize) < 2 {
+            if (cfg.channel as usize) < MAX_CHANNELS {
                 // Preserve hardware filter master enable unless caller explicitly sets it
                 let prev_master = self.channel_configs[cfg.channel as usize].filter_master_enable;
                 let mut next = *cfg;
@@ -1190,17 +1295,20 @@ impl CanSession {
                 self.channel_configs[cfg.channel as usize] = next;
             }
         }
-        let eff_enabled = if self.channel_count == 1 {
-            if !req.enabled[0] {
+        let max_ch = (self.channel_count as usize).clamp(1, MAX_CHANNELS);
+        let mut eff_enabled = [false; MAX_CHANNELS];
+        for ch in 0..max_ch {
+            eff_enabled[ch] = req.enabled.get(ch).copied().unwrap_or(false);
+        }
+        if !eff_enabled[..max_ch].iter().any(|&v| v) {
+            if max_ch == 1 {
                 return Err("单通道设备请启用 CAN0 通道".into());
             }
-            [true, false]
-        } else {
-            if !req.enabled[0] && !req.enabled[1] {
-                return Err("enable at least one CAN channel (CAN0 or CAN1)".into());
-            }
-            req.enabled
-        };
+            return Err(format!(
+                "请至少启用一个 CAN 通道 (CAN0..CAN{})",
+                max_ch - 1
+            ));
+        }
 
         let configs = self.channel_configs;
         self.sync_meta();
@@ -1221,10 +1329,10 @@ impl CanSession {
             st.last_error = None;
             st.running = true;
             st.win_start = Instant::now();
-            st.win_rx = [0, 0];
-            st.win_tx = [0, 0];
-            st.win_airtime_us = [0.0, 0.0];
-            for ch in 0..2 {
+            st.win_rx = [0; MAX_CHANNELS];
+            st.win_tx = [0; MAX_CHANNELS];
+            st.win_airtime_us = [0.0; MAX_CHANNELS];
+            for ch in 0..MAX_CHANNELS {
                 st.channels[ch].enabled = eff_enabled[ch];
                 st.channels[ch].arb_kbps = configs[ch].effective_arb_kbps();
                 st.channels[ch].data_kbps = configs[ch].effective_data_kbps();
@@ -1236,9 +1344,12 @@ impl CanSession {
 
         match self.backend.take() {
             Some(ConnectedBackend::Real(mut port)) => {
-                if let Err(e) =
-                    configure_real_port(&mut port, &configs, eff_enabled, req.save_to_flash)
-                {
+                if let Err(e) = configure_real_port(
+                    &mut port,
+                    &configs,
+                    [eff_enabled[0], eff_enabled[1]],
+                    req.save_to_flash,
+                ) {
                     self.backend = Some(ConnectedBackend::Real(port));
                     self.stats.lock().unwrap().running = false;
                     return Err(e.to_string());
@@ -1480,6 +1591,91 @@ impl CanSession {
                     tx_handle: Some(tx_handle),
                 });
             }
+            Some(ConnectedBackend::TsMaster(dev)) => {
+                for ch in 0..max_ch {
+                    if eff_enabled[ch] {
+                        // TSMaster uses preset baudrate dropdowns; ignore any stale ZQWL custom timing flag.
+                        let arb_kbps = configs[ch].arb_baud.kbps();
+                        let data_kbps = configs[ch].data_baud.kbps();
+                        if let Err(e) = dev.configure_channel(
+                            ch as u8,
+                            arb_kbps,
+                            data_kbps,
+                            false,
+                            configs[ch].term_120_ohm,
+                        ) {
+                            self.backend = Some(ConnectedBackend::TsMaster(dev));
+                            self.stats.lock().unwrap().running = false;
+                            return Err(e);
+                        }
+                        let mut st = stats.lock().unwrap();
+                        st.channels[ch].arb_kbps = arb_kbps;
+                        st.channels[ch].data_kbps = data_kbps;
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+                dev.clear_buffers(self.channel_count);
+                self.backend = Some(ConnectedBackend::TsMaster(Arc::clone(&dev)));
+
+                let dev_rx = Arc::clone(&dev);
+                let stop_rx = Arc::clone(&stop_flag);
+                let store_rx = Arc::clone(&store);
+                let dbc_rx = Arc::clone(&dbc);
+                let plot_rx = Arc::clone(&plot);
+                let proto_rx = Arc::clone(&proto);
+                let rec_rx = Arc::clone(&recorder);
+                let stats_rx = Arc::clone(&stats);
+                let trig_rx = Arc::clone(&triggers);
+                let tx_for_triggers = tx_sender.clone();
+                let rx_handle = thread::spawn(move || {
+                    run_tsmaster_rx(
+                        dev_rx,
+                        eff_enabled,
+                        stop_rx,
+                        store_rx,
+                        dbc_rx,
+                        plot_rx,
+                        proto_rx,
+                        rec_rx,
+                        stats_rx,
+                        trig_rx,
+                        tx_for_triggers,
+                        started_at,
+                    );
+                });
+
+                let stop_tx = Arc::clone(&stop_flag);
+                let store_tx = Arc::clone(&store);
+                let dbc_tx = Arc::clone(&dbc);
+                let plot_tx = Arc::clone(&plot);
+                let proto_tx = Arc::clone(&proto);
+                let rec_tx = Arc::clone(&recorder);
+                let stats_tx = Arc::clone(&stats);
+                let tx_handle = thread::spawn(move || {
+                    let _ = run_hw_tx(
+                        dev,
+                        tx_rx,
+                        stop_tx,
+                        store_tx,
+                        dbc_tx,
+                        plot_tx,
+                        proto_tx,
+                        rec_tx,
+                        stats_tx,
+                        configs,
+                        initial_periodic,
+                        started_at,
+                    );
+                    None
+                });
+
+                self.workers = Some(RunningWorkers {
+                    stop_flag,
+                    tx_sender,
+                    rx_handle: Some(rx_handle),
+                    tx_handle: Some(tx_handle),
+                });
+            }
             Some(ConnectedBackend::Mock) => {
                 self.backend = Some(ConnectedBackend::Mock);
                 let stop_rx = Arc::clone(&stop_flag);
@@ -1490,7 +1686,7 @@ impl CanSession {
                 let rec_rx = Arc::clone(&recorder);
                 let stats_rx = Arc::clone(&stats);
                 let mock_fps = Arc::clone(&self.mock_traffic_fps);
-                let enabled = eff_enabled;
+                let enabled = [eff_enabled[0], eff_enabled[1]];
                 let trig_gen = Arc::clone(&triggers);
                 let tx_for_triggers = tx_sender.clone();
                 let rx_handle = thread::spawn(move || {
@@ -1565,6 +1761,9 @@ impl CanSession {
                 self.backend = Some(ConnectedBackend::Real(port));
             }
         }
+        if let Some(ConnectedBackend::TsMaster(ref dev)) = self.backend {
+            dev.clear_buffers(self.channel_count);
+        }
         let mut st = self.stats.lock().unwrap();
         st.running = false;
         for ch in &mut st.channels {
@@ -1576,8 +1775,11 @@ impl CanSession {
     }
 
     fn validate_tx_capabilities(&self, frame: &CanFrame) -> Result<(), String> {
-        if self.channel_count == 1 && frame.channel != 0 {
-            return Err("当前设备为单通道分析仪，仅支持在 CAN0 上发送".into());
+        if frame.channel >= self.channel_count.max(1) {
+            return Err(format!(
+                "当前设备共 {} 路通道，不支持在 CAN{} 上发送",
+                self.channel_count, frame.channel
+            ));
         }
         if !self.supports_fd && (frame.is_fd || frame.len > 8) {
             return Err(format!(
@@ -1667,9 +1869,10 @@ impl CanSession {
         let mut st = self.stats.lock().unwrap();
         st.maybe_roll_window();
         let store = self.store.read().unwrap();
+        let visible = (self.channel_count as usize).clamp(2, MAX_CHANNELS);
         StatsSnapshotDto {
-            channels: st.channels.to_vec(),
-            breakdown: store.breakdown().to_vec(),
+            channels: st.channels[..visible].to_vec(),
+            breakdown: store.breakdown()[..visible].to_vec(),
             load_history: st.load_history.iter().copied().collect(),
             top_ids: store.top_active_ids(24),
             dropped_bytes: st.dropped_bytes,
@@ -1681,6 +1884,7 @@ impl CanSession {
         let mut st = self.stats.lock().unwrap();
         st.maybe_roll_window();
         let store = self.store.read().unwrap();
+        let visible = (self.channel_count as usize).clamp(2, MAX_CHANNELS);
         SessionStatusDto {
             connected: st.connected,
             running: st.running,
@@ -1690,8 +1894,8 @@ impl CanSession {
             hw_serial: self.hw_serial.clone(),
             channel_count: self.channel_count,
             supports_fd: self.supports_fd,
-            channel_configs: self.channel_configs.to_vec(),
-            channels: st.channels.to_vec(),
+            channel_configs: self.channel_configs[..visible].to_vec(),
+            channels: st.channels[..visible].to_vec(),
             total_stored: store.len(),
             total_rx: store.total_rx,
             total_tx: store.total_tx,
@@ -1732,7 +1936,7 @@ fn evaluate_triggers(
 
 fn configure_real_port(
     port: &mut ZqwlPort,
-    configs: &[CanChannelConfig; 2],
+    configs: &[CanChannelConfig; MAX_CHANNELS],
     enabled: [bool; 2],
     save_to_flash: bool,
 ) -> Result<(), DriverError> {
@@ -1928,6 +2132,89 @@ impl FrameSender for Arc<PcanChannel> {
     }
 }
 
+impl FrameSender for Arc<TsMasterDevice> {
+    fn send_one(&mut self, frame: &CanFrame) -> Result<(), String> {
+        TsMasterDevice::send_frame(self, frame)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_tsmaster_rx(
+    dev: Arc<TsMasterDevice>,
+    enabled: [bool; MAX_CHANNELS],
+    stop: Arc<AtomicBool>,
+    store: Arc<RwLock<FrameStore>>,
+    dbc: Arc<RwLock<DbcManager>>,
+    plot: Arc<RwLock<PlotStore>>,
+    proto: Arc<ProtoHub>,
+    recorder: Arc<Mutex<Option<StreamRecorder>>>,
+    stats: Arc<Mutex<LiveStats>>,
+    triggers: Arc<Mutex<Vec<TriggerRule>>>,
+    tx_sender: Sender<TxCmd>,
+    started_at: Instant,
+) {
+    let mut events = Vec::with_capacity(256);
+    while !stop.load(Ordering::Acquire) {
+        events.clear();
+        let ts = started_at.elapsed().as_micros() as u64;
+        match dev.receive_batch(&enabled, ts, &mut events) {
+            Ok(0) => {
+                stats.lock().unwrap().maybe_roll_window();
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(_) => {
+                let mut frames_batch = Vec::with_capacity(events.len());
+                {
+                    let mut st = stats.lock().unwrap();
+                    for ev in events.drain(..) {
+                        match ev {
+                            TsMasterEvent::Frame(f) => {
+                                let ch = f.channel as usize;
+                                if ch < MAX_CHANNELS {
+                                    st.channels[ch].bus_state = BusState::Normal;
+                                }
+                                st.record_frame(&f);
+                                frames_batch.push(f);
+                            }
+                            TsMasterEvent::BusError { channel, bus_state } => {
+                                let ch = channel as usize;
+                                if ch < MAX_CHANNELS {
+                                    st.channels[ch].bus_state = bus_state;
+                                }
+                            }
+                        }
+                    }
+                    st.maybe_roll_window();
+                }
+                if !frames_batch.is_empty() {
+                    for f in &frames_batch {
+                        evaluate_triggers(f, &triggers, &tx_sender);
+                        if let Some(fwd) = proto.maybe_relay_target(f) {
+                            let _ = tx_sender.send(TxCmd::SendTriggerReply {
+                                frame: fwd,
+                                due: Instant::now(),
+                            });
+                        }
+                    }
+                    fanout_batch(&frames_batch, &dbc, &plot, &proto, &recorder);
+                    let mut guard = store.write().unwrap();
+                    for f in frames_batch {
+                        guard.push(f);
+                    }
+                }
+            }
+            Err(e) => {
+                let mut st = stats.lock().unwrap();
+                st.connected = false;
+                st.running = false;
+                st.last_error = Some(e);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn run_socketcan_rx(
@@ -2037,7 +2324,7 @@ fn run_hw_tx<S: FrameSender>(
     proto: Arc<ProtoHub>,
     recorder: Arc<Mutex<Option<StreamRecorder>>>,
     stats: Arc<Mutex<LiveStats>>,
-    configs: [CanChannelConfig; 2],
+    configs: [CanChannelConfig; MAX_CHANNELS],
     initial_periodic: Vec<PeriodicTxTask>,
     started_at: Instant,
 ) -> S {
@@ -2076,7 +2363,7 @@ fn run_hw_tx<S: FrameSender>(
                 interval_ms,
                 data_rule,
             }) => {
-                let ch = (frame.channel as usize).min(1);
+                let ch = (frame.channel as usize).min(MAX_CHANNELS - 1);
                 let pace_us = if interval_ms > 0 {
                     (interval_ms as f64) * 1000.0
                 } else {
@@ -2437,7 +2724,7 @@ mod tests {
                     CanChannelConfig::preset(0, ArbBaud::Kbps1000, DataBaud::Kbps5000),
                     CanChannelConfig::preset(1, ArbBaud::Kbps1000, DataBaud::Kbps5000),
                 ],
-                enabled: [true, true],
+                enabled: vec![true, true],
                 save_to_flash: false,
             })
             .unwrap();
@@ -2534,7 +2821,7 @@ mod tests {
                     CanChannelConfig::preset(0, ArbBaud::Kbps1000, DataBaud::Kbps5000),
                     CanChannelConfig::preset(1, ArbBaud::Kbps1000, DataBaud::Kbps5000),
                 ],
-                enabled: [true, true],
+                enabled: vec![true, true],
                 save_to_flash: false,
             })
             .expect("start channels failed");
@@ -2725,7 +3012,7 @@ mod tests {
                     CanChannelConfig::preset(0, ArbBaud::Kbps500, DataBaud::Kbps2000),
                     CanChannelConfig::preset(1, ArbBaud::Kbps500, DataBaud::Kbps2000),
                 ],
-                enabled: [true, true],
+                enabled: vec![true, true],
                 save_to_flash: false,
             })
             .unwrap();
@@ -2927,7 +3214,7 @@ mod tests {
                     CanChannelConfig::preset(0, ArbBaud::Kbps1000, DataBaud::Kbps5000),
                     CanChannelConfig::preset(1, ArbBaud::Kbps1000, DataBaud::Kbps5000),
                 ],
-                enabled: [true, true],
+                enabled: vec![true, true],
                 save_to_flash: false,
             })
             .unwrap();

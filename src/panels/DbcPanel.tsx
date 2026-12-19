@@ -231,8 +231,11 @@ export function DbcPanel() {
           title="导入 DBC 绑定的默认通道"
         >
           <option value="all">绑定: 全部通道</option>
-          <option value="0">仅 CAN0</option>
-          <option value="1">仅 CAN1</option>
+          {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+            <option key={ch} value={String(ch)}>
+              仅 CAN{ch}
+            </option>
+          ))}
         </select>
 
         <input
@@ -339,8 +342,11 @@ export function DbcPanel() {
                       className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[0.6875rem] dark:border-slate-600 dark:bg-[#141923]"
                     >
                       <option value="all">ALL</option>
-                      <option value="0">CAN0</option>
-                      <option value="1">CAN1</option>
+                      {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+                        <option key={ch} value={String(ch)}>
+                          CAN{ch}
+                        </option>
+                      ))}
                     </select>
                     <button
                       type="button"
@@ -588,8 +594,11 @@ export function DbcPanel() {
                       onChange={(e) => setTxChannel(Number(e.target.value))}
                       className="rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-[#141923]"
                     >
-                      <option value={0}>CAN0</option>
-                      <option value={1}>CAN1</option>
+                      {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+                        <option key={ch} value={ch}>
+                          CAN{ch}
+                        </option>
+                      ))}
                     </select>
 
                     <label className="flex cursor-pointer items-center gap-1 text-xs">

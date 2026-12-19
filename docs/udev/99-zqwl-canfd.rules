@@ -1,4 +1,5 @@
 # ZQWL USBCAN / USBCANFD series (VID: 0x3562, PID: 0x0100..0x0105)
+# TOSUN TSMaster USB CAN / CAN-FD / LIN series (VID: 0x5453, e.g. TC1011/TC1014/TC1016/TC1026/TC1034)
 # Install:
 #   sudo cp docs/udev/99-zqwl-canfd.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -9,3 +10,7 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="3562", ATTRS{idProduct}=="0102", MODE="0666"
 SUBSYSTEM=="tty", ATTRS{idVendor}=="3562", ATTRS{idProduct}=="0103", MODE="0666", SYMLINK+="zqwl-can-1ch-%E{ID_SERIAL_SHORT}", ENV{ID_MM_DEVICE_IGNORE}="1"
 SUBSYSTEM=="tty", ATTRS{idVendor}=="3562", ATTRS{idProduct}=="0104", MODE="0666", SYMLINK+="zqwl-can-4ch-%E{ID_SERIAL_SHORT}", ENV{ID_MM_DEVICE_IGNORE}="1"
 SUBSYSTEM=="tty", ATTRS{idVendor}=="3562", ATTRS{idProduct}=="0105", MODE="0666", SYMLINK+="zqwl-canfd-4ch-%E{ID_SERIAL_SHORT}", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+# TOSUN TSMaster hardware (libTSH.so uses libusb on usb nodes; hidraw included for HID utilities)
+SUBSYSTEM=="usb", ATTR{idVendor}=="5453", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="5453", MODE="0666", TAG+="uaccess"

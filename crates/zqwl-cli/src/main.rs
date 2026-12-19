@@ -118,7 +118,7 @@ fn resolve_port(explicit: Option<String>) -> Result<String, String> {
         .find(|d| !d.is_mock)
         .map(|d| d.port_name)
         .ok_or_else(|| {
-            "no CAN analyzer found (ZQWL / SocketCAN / PCAN); pass --port mock://virtual-200u for virtual mode"
+            "no CAN analyzer found (ZQWL / TSMaster / SocketCAN / PCAN); pass --port mock://virtual-200u for virtual mode"
                 .into()
         })
 }
@@ -237,7 +237,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
         .filter(|d| !d.is_mock)
         .collect();
     if devs.is_empty() {
-        println!("No CAN/CANFD devices found (ZQWL / SocketCAN / PCAN).");
+        println!("No CAN/CANFD devices found (ZQWL / TSMaster / SocketCAN / PCAN).");
         return Ok(());
     }
     for (i, d) in devs.iter().enumerate() {
@@ -585,7 +585,21 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| format!("unsupported preset arb kbps: {arb_kbps}"))?;
     let data = DataBaud::from_kbps(data_kbps)
         .ok_or_else(|| format!("unsupported preset data kbps: {data_kbps}"))?;
-    let port_name = resolve_zqwl_port(port_arg)?;
+    let port_name = resolve_port(port_arg)?;
+
+    if port_name.starts_with(zqwl_driver::TSMASTER_PREFIX) {
+        return run_tsmaster_loopback(
+            &port_name,
+            arb_kbps,
+            data_kbps,
+            is_fd,
+            is_brs,
+            payload_len,
+            count,
+            pace_us_override,
+        );
+    }
+
     let mut tx_dev = ZqwlPort::open(&port_name).map_err(|e| e.to_string())?;
     tx_dev.stop_all_channels().map_err(|e| e.to_string())?;
 
@@ -759,11 +773,159 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_tsmaster_loopback(
+    port_name: &str,
+    arb_kbps: u32,
+    data_kbps: u32,
+    is_fd: bool,
+    is_brs: bool,
+    payload_len: u8,
+    count: u32,
+    pace_us_override: Option<f64>,
+) -> Result<(), String> {
+    use zqwl_driver::tsmaster::{TsMasterDevice, TsMasterEvent};
+
+    let dev = Arc::new(TsMasterDevice::open(port_name)?);
+    if dev.info.channel_count < 2 {
+        return Err(format!(
+            "TOSUN device {} only has {} channel; loopback requires >= 2 channels (CAN1 <-> CAN2)",
+            dev.info.model, dev.info.channel_count
+        ));
+    }
+    dev.configure_channel(0, arb_kbps, data_kbps, false, false)?;
+    dev.configure_channel(1, arb_kbps, data_kbps, false, false)?;
+    thread::sleep(Duration::from_millis(20));
+    dev.clear_buffers(2);
+
+    let mut sample_frame =
+        CanFrame::new(0, 0x123, &vec![0x55u8; payload_len as usize]).map_err(|e| e.to_string())?;
+    sample_frame.is_fd = is_fd;
+    sample_frame.is_brs = is_brs;
+    let pace_us = pace_us_override
+        .unwrap_or_else(|| sample_frame.estimate_airtime_us(arb_kbps, data_kbps).max(200.0));
+
+    println!(
+        "TSMaster Loopback ({} | CAN0/CH1 -> CAN1/CH2): count={count}, len={payload_len}, fd={is_fd}, brs={is_brs}, baud={arb_kbps}k/{data_kbps}k, pace={pace_us:.1}us/frame",
+        dev.info.model
+    );
+
+    let rx_dev = Arc::clone(&dev);
+    let done_tx = Arc::new(AtomicBool::new(false));
+    let done_tx_rx = Arc::clone(&done_tx);
+
+    let rx_handle = thread::spawn(move || {
+        let mut seen = vec![false; count as usize];
+        let mut rx_on_can1 = 0u32;
+        let mut duplicates = 0u32;
+        let mut corrupted = 0u32;
+        let mut out_of_order = 0u32;
+        let mut bus_errors = 0u32;
+        let mut last_seq: Option<u32> = None;
+        let mut events = Vec::with_capacity(256);
+        let mut drain_deadline: Option<Instant> = None;
+        let enabled = [false, true, false, false];
+
+        loop {
+            events.clear();
+            match rx_dev.receive_batch(&enabled, 0, &mut events) {
+                Ok(0) => thread::sleep(Duration::from_millis(1)),
+                Ok(_) => {
+                    for ev in &events {
+                        match ev {
+                            TsMasterEvent::Frame(rx) if rx.channel == 1 && rx.id == 0x123 => {
+                                rx_on_can1 += 1;
+                                let p = rx.payload();
+                                let ok = rx.len == payload_len
+                                    && rx.is_fd == is_fd
+                                    && rx.is_brs == is_brs
+                                    && (p.len() < 4 || p[4..].iter().all(|&b| b == 0x55));
+                                if !ok {
+                                    corrupted += 1;
+                                } else if p.len() >= 4 {
+                                    let seq = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+                                    if (seq as usize) >= seen.len() {
+                                        corrupted += 1;
+                                    } else {
+                                        if seen[seq as usize] {
+                                            duplicates += 1;
+                                        } else {
+                                            seen[seq as usize] = true;
+                                        }
+                                        if let Some(prev) = last_seq
+                                            && seq != prev + 1
+                                        {
+                                            out_of_order += 1;
+                                        }
+                                        last_seq = Some(seq);
+                                    }
+                                }
+                            }
+                            TsMasterEvent::BusError { .. } => bus_errors += 1,
+                            _ => {}
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+            if rx_on_can1 >= count {
+                break;
+            }
+            if done_tx_rx.load(Ordering::Acquire) {
+                let deadline =
+                    *drain_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(1000));
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
+        let missing = if payload_len >= 4 {
+            seen.iter().filter(|&&v| !v).count() as u32
+        } else {
+            count.saturating_sub(rx_on_can1)
+        };
+        (rx_on_can1, missing, duplicates, corrupted, out_of_order, bus_errors)
+    });
+
+    let start = Instant::now();
+    let mut payload = vec![0x55u8; payload_len as usize];
+    for seq in 0..count {
+        if payload.len() >= 4 {
+            payload[0..4].copy_from_slice(&seq.to_be_bytes());
+        }
+        let mut f = CanFrame::new(0, 0x123, &payload).map_err(|e| e.to_string())?;
+        f.is_fd = is_fd;
+        f.is_brs = is_brs;
+        dev.send_frame(&f)?;
+        if pace_us > 0.0 && seq >= 16 {
+            let target_us = ((seq - 16) as f64) * pace_us;
+            while (start.elapsed().as_micros() as f64) < target_us {
+                thread::yield_now();
+            }
+        }
+    }
+    done_tx.store(true, Ordering::Release);
+
+    let (rx_on_can1, missing, duplicates, corrupted, out_of_order, bus_errors) =
+        rx_handle.join().map_err(|_| "RX thread panicked")?;
+    let elapsed = start.elapsed().as_secs_f64();
+    println!(
+        "Result: sent={count}, rx_can1={rx_on_can1}, missing={missing}, dup={duplicates}, corrupted={corrupted}, ooo={out_of_order}, bus_errors={bus_errors}, elapsed={elapsed:.3}s ({:.1} fps)",
+        rx_on_can1 as f64 / elapsed.max(1e-6),
+    );
+    if missing > 0 || corrupted > 0 || duplicates > 0 || out_of_order > 0 {
+        return Err(format!(
+            "TSMaster loopback failed: missing={missing}, dup={duplicates}, corrupted={corrupted}, ooo={out_of_order}"
+        ));
+    }
+    Ok(())
+}
+
 fn start_session(
     port_arg: Option<String>,
     arb_kbps: u32,
     data_kbps: u32,
-    enabled: [bool; 2],
+    enabled: Vec<bool>,
 ) -> Result<CanSession, String> {
     let arb = arb_from_kbps(arb_kbps)?;
     let data = data_from_kbps(data_kbps)?;
@@ -771,10 +933,9 @@ fn start_session(
     let mut session = CanSession::new();
     session.connect(&port_name)?;
     session.configure_and_start(StartChannelsRequest {
-        channels: vec![
-            CanChannelConfig::preset(0, arb, data),
-            CanChannelConfig::preset(1, arb, data),
-        ],
+        channels: (0..4u8)
+            .map(|ch| CanChannelConfig::preset(ch, arb, data))
+            .collect(),
         enabled,
         save_to_flash: false,
     })?;
@@ -785,7 +946,7 @@ fn cmd_capture(args: &[String]) -> Result<(), String> {
     let mut port_arg = None;
     let mut arb_kbps = 500u32;
     let mut data_kbps = 2000u32;
-    let mut enabled = [true, true];
+    let mut enabled = vec![true, true, false, false];
     let mut seconds = 3.0f64;
     let mut dbc_paths: Vec<String> = Vec::new();
     let mut use_demo_dbc = false;
@@ -818,15 +979,28 @@ fn cmd_capture(args: &[String]) -> Result<(), String> {
             "--ch" if i + 1 < args.len() => {
                 match args[i + 1].as_str() {
                     "0" => {
-                        enabled = [true, false];
+                        enabled = vec![true, false, false, false];
                         filter.channel = Some(0);
                     }
                     "1" => {
-                        enabled = [false, true];
+                        enabled = vec![false, true, false, false];
                         filter.channel = Some(1);
                     }
-                    "both" => enabled = [true, true],
-                    other => return Err(format!("invalid --ch value: {other} (use 0, 1, or both)")),
+                    "2" => {
+                        enabled = vec![false, false, true, false];
+                        filter.channel = Some(2);
+                    }
+                    "3" => {
+                        enabled = vec![false, false, false, true];
+                        filter.channel = Some(3);
+                    }
+                    "both" => enabled = vec![true, true, false, false],
+                    "all" => enabled = vec![true, true, true, true],
+                    other => {
+                        return Err(format!(
+                            "invalid --ch value: {other} (use 0, 1, 2, 3, both, or all)"
+                        ));
+                    }
                 }
                 i += 2;
             }
@@ -1242,7 +1416,7 @@ fn cmd_send(args: &[String]) -> Result<(), String> {
         return print_json(&res);
     }
 
-    let mut session = start_session(port_arg, arb_kbps, data_kbps, [true, true])?;
+    let mut session = start_session(port_arg, arb_kbps, data_kbps, vec![true, true, true, true])?;
     if !dbc_paths.is_empty() || use_demo_dbc {
         let mut dbc = session.dbc.write().unwrap();
         load_dbcs_into(&mut dbc, &dbc_paths, use_demo_dbc)?;
@@ -1454,7 +1628,7 @@ fn cmd_uds(args: &[String]) -> Result<(), String> {
     let mut session = if virtual_ecu {
         CanSession::new()
     } else {
-        start_session(port_arg, arb_kbps, data_kbps, [true, true])?
+        start_session(port_arg, arb_kbps, data_kbps, vec![true, true, true, true])?
     };
     session.proto.set_virtual_ecu(&cfg, virtual_ecu);
 
@@ -1610,7 +1784,7 @@ fn cmd_sdo(args: &[String]) -> Result<(), String> {
         return print_json(&res);
     }
 
-    let mut session = start_session(port_arg, arb_kbps, data_kbps, [true, true])?;
+    let mut session = start_session(port_arg, arb_kbps, data_kbps, vec![true, true, true, true])?;
     load_eds_into(&session.proto, eds_path.as_deref(), use_demo_eds)?;
 
     let op = if write_hex.is_some() { "WRITE" } else { "READ" };
@@ -2104,7 +2278,7 @@ mod tests {
                         DataBaud::from_kbps(2000).unwrap(),
                     ),
                 ],
-                enabled: [true, true],
+                enabled: vec![true, true],
                 save_to_flash: false,
             })
             .unwrap();

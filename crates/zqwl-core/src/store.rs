@@ -401,14 +401,15 @@ pub struct FrameStore {
     merge_index: HashMap<MergeKey, usize>,
     merge_entries: Vec<MergeEntry>,
     merge_epoch: u64,
-    breakdown: [ChannelFrameBreakdown; 2],
+    breakdown: [ChannelFrameBreakdown; 4],
 }
 
 impl FrameStore {
     pub fn new(max_frames: usize) -> Self {
-        let mut breakdown = [ChannelFrameBreakdown::default(); 2];
-        breakdown[0].channel = 0;
-        breakdown[1].channel = 1;
+        let mut breakdown = [ChannelFrameBreakdown::default(); 4];
+        for (i, b) in breakdown.iter_mut().enumerate() {
+            b.channel = i as u8;
+        }
         Self {
             max_frames: max_frames.max(1024),
             frames: VecDeque::with_capacity(65_536.min(max_frames.max(1024))),
@@ -446,7 +447,7 @@ impl FrameStore {
 
         // Update per-channel frame breakdown counters
         let ch = frame.channel as usize;
-        if ch < 2 {
+        if ch < 4 {
             let b = &mut self.breakdown[ch];
             b.total_frames += 1;
             match frame.direction {
@@ -542,9 +543,10 @@ impl FrameStore {
         self.merge_index.clear();
         self.merge_entries.clear();
         self.merge_epoch = 0;
-        self.breakdown = [ChannelFrameBreakdown::default(); 2];
-        self.breakdown[0].channel = 0;
-        self.breakdown[1].channel = 1;
+        self.breakdown = [ChannelFrameBreakdown::default(); 4];
+        for (i, b) in self.breakdown.iter_mut().enumerate() {
+            b.channel = i as u8;
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -555,7 +557,7 @@ impl FrameStore {
         self.frames.is_empty()
     }
 
-    pub fn breakdown(&self) -> [ChannelFrameBreakdown; 2] {
+    pub fn breakdown(&self) -> [ChannelFrameBreakdown; 4] {
         self.breakdown
     }
 

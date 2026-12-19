@@ -352,8 +352,11 @@ export function TxPanel() {
               onChange={(e) => setChannel(Number(e.target.value))}
               className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100"
             >
-              <option value={0}>CAN0</option>
-              <option value={1}>CAN1</option>
+              {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+                <option key={ch} value={ch}>
+                  CAN{ch}
+                </option>
+              ))}
             </select>
 
             <div className="flex items-center rounded border border-slate-300 bg-white px-2 py-1 font-mono-code text-slate-900 dark:border-slate-600 dark:bg-[#1c2331] dark:text-slate-100">
@@ -668,8 +671,11 @@ export function TxPanel() {
               onChange={(e) => setTrigRxCh(Number(e.target.value))}
               className="rounded border border-slate-300 px-1 py-0.5 dark:border-slate-600"
             >
-              <option value={0}>CAN0</option>
-              <option value={1}>CAN1</option>
+              {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+                <option key={ch} value={ch}>
+                  CAN{ch}
+                </option>
+              ))}
             </select>
             <span>ID 0x</span>
             <input
@@ -695,8 +701,11 @@ export function TxPanel() {
               onChange={(e) => setTrigReplyCh(Number(e.target.value))}
               className="rounded border border-slate-300 px-1 py-0.5 dark:border-slate-600"
             >
-              <option value={0}>CAN0</option>
-              <option value={1}>CAN1</option>
+              {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+                <option key={ch} value={ch}>
+                  CAN{ch}
+                </option>
+              ))}
             </select>
             <span>ID 0x</span>
             <input

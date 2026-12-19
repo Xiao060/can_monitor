@@ -335,8 +335,11 @@ export function TracePanel() {
           className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
         >
           <option value="all">全部通道</option>
-          <option value="0">CAN0</option>
-          <option value="1">CAN1</option>
+          {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+            <option key={ch} value={String(ch)}>
+              CAN{ch}
+            </option>
+          ))}
         </select>
 
         <select

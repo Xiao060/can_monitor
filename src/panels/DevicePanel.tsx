@@ -58,6 +58,10 @@ export function DevicePanel() {
     "0-data": { baud: "2000000", sp: "75" },
     "1-arb": { baud: "500000", sp: "80" },
     "1-data": { baud: "2000000", sp: "75" },
+    "2-arb": { baud: "500000", sp: "80" },
+    "2-data": { baud: "2000000", sp: "75" },
+    "3-arb": { baud: "500000", sp: "80" },
+    "3-data": { baud: "2000000", sp: "75" },
   });
 
   useEffect(() => {
@@ -88,15 +92,13 @@ export function DevicePanel() {
     }
   }, [devices, selectedPort, status?.connected]);
 
-  const updateChannel = (ch: 0 | 1, patch: Partial<CanChannelConfig>) => {
-    setDraftConfigs((prev) => {
-      const next: [CanChannelConfig, CanChannelConfig] = [{ ...prev[0] }, { ...prev[1] }];
-      next[ch] = { ...next[ch], ...patch };
-      return next;
-    });
+  const updateChannel = (ch: number, patch: Partial<CanChannelConfig>) => {
+    setDraftConfigs((prev) =>
+      prev.map((cfg, idx) => (idx === ch ? { ...cfg, ...patch } : cfg))
+    );
   };
 
-  const handleSolveTiming = async (ch: 0 | 1, phase: "arb" | "data") => {
+  const handleSolveTiming = async (ch: number, phase: "arb" | "data") => {
     const key = `${ch}-${phase}`;
     const targetBaud = Number.parseInt(solverTarget[key].baud, 10);
     const targetSp = Number.parseFloat(solverTarget[key].sp);
@@ -116,7 +118,7 @@ export function DevicePanel() {
     }
   };
 
-  const handleDetectBaud = async (ch: 0 | 1) => {
+  const handleDetectBaud = async (ch: number) => {
     setDetectingCh(ch);
     setDetectMsg(null);
     setErrorMsg(null);
@@ -145,14 +147,24 @@ export function DevicePanel() {
   const activePortName = (connected ? status?.portName : selectedPort) ?? "";
   const isSocketCan = activePortName.startsWith("socketcan://");
   const isPcanWin = activePortName.startsWith("pcan://");
-  const isZqwlLike = !isSocketCan && !isPcanWin;
+  const isTsMaster = activePortName.startsWith("tsmaster://");
+  const isZqwlLike = !isSocketCan && !isPcanWin && !isTsMaster;
   const channelCount = connected
     ? (status?.channelCount ?? 2)
     : (selectedDevice?.channelCount ?? 2);
   const supportsFd = connected
     ? (status?.supportsFd ?? true)
     : (selectedDevice?.supportsFd ?? true);
-  const visibleChannels: (0 | 1)[] = channelCount === 1 ? [0] : [0, 1];
+  const visibleChannels: number[] = Array.from(
+    { length: Math.max(1, Math.min(4, channelCount)) },
+    (_, i) => i
+  );
+  const channelAccents = [
+    { text: "text-sky-700 dark:text-sky-300", border: "border-sky-500/40 dark:border-sky-500/40" },
+    { text: "text-emerald-700 dark:text-emerald-300", border: "border-emerald-500/40 dark:border-emerald-500/40" },
+    { text: "text-amber-700 dark:text-amber-300", border: "border-amber-500/40 dark:border-amber-500/40" },
+    { text: "text-violet-700 dark:text-violet-300", border: "border-violet-500/40 dark:border-violet-500/40" },
+  ];
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto bg-slate-100 p-3 text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
@@ -161,14 +173,14 @@ export function DevicePanel() {
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
             <Cpu className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-            设备连接（ZQWL / PCAN / SocketCAN）
+            设备连接（ZQWL / TSMaster / PCAN / SocketCAN）
           </span>
           <button
             type="button"
             onClick={() => refreshDevices()}
-            disabled={busy}
+            disabled={connected || busy}
             className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 disabled:opacity-50 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
-            title="重新扫描 USB 设备"
+            title="重新扫描 USB 设备（请先断开当前连接）"
           >
             <RefreshCw className="h-3 w-3" />
             扫描
@@ -258,19 +270,19 @@ export function DevicePanel() {
             Linux SocketCAN 模式（兼容 PEAK PCAN-USB 等）：启动时自动检测或通过 Polkit 配置波特率并拉起接口。
           </div>
         )}
+        {isTsMaster && (
+          <div className="mt-2 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[0.7rem] text-emerald-800 dark:text-emerald-200">
+            TOSUN TSMaster 硬件模式（支持 CAN 2.0 / ISO CAN-FD；丝印 CAN1..CAN{channelCount} 对应 CAN0..CAN{channelCount - 1}；短接环回 4M/5M 时请勿双端同时勾选 120Ω，仅单端勾选或均不勾选即可）。
+          </div>
+        )}
       </section>
 
-      {/* Channel Config (1ch for PCAN/SocketCAN, 2ch for ZQWL-200U / Mock) */}
+      {/* Channel Config (1ch / 2ch / 4ch adaptive) */}
       {visibleChannels.map((ch) => {
         const cfg = draftConfigs[ch];
-        const chAccent =
-          ch === 0
-            ? "text-sky-700 dark:text-sky-300"
-            : "text-emerald-700 dark:text-emerald-300";
-        const chBorder =
-          ch === 0
-            ? "border-sky-500/40 dark:border-sky-500/40"
-            : "border-emerald-500/40 dark:border-emerald-500/40";
+        const accent = channelAccents[ch % channelAccents.length];
+        const chAccent = accent.text;
+        const chBorder = accent.border;
         return (
           <section
             key={ch}
@@ -280,16 +292,18 @@ export function DevicePanel() {
               <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
                 <input
                   type="checkbox"
-                  checked={enabledChannels[ch]}
+                  checked={enabledChannels[ch] ?? false}
                   disabled={running}
                   onChange={(e) =>
                     setEnabledChannels((prev) =>
-                      ch === 0 ? [e.target.checked, prev[1]] : [prev[0], e.target.checked]
+                      prev.map((v, idx) => (idx === ch ? e.target.checked : v))
                     )
                   }
                   className="accent-sky-500"
                 />
-                <span className={chAccent}>CAN{ch} 通道</span>
+                <span className={chAccent}>
+                  {isTsMaster ? `CAN${ch} (硬件 CAN${ch + 1})` : `CAN${ch} 通道`}
+                </span>
               </label>
 
               <div className="flex items-center gap-2">
@@ -303,6 +317,21 @@ export function DevicePanel() {
                   <Radar className="h-2.5 w-2.5 text-sky-500" />
                   {detectingCh === ch ? "探测中..." : "波特率探测"}
                 </button>
+                {isTsMaster && (
+                  <label
+                    className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300"
+                    title="启用该通道内置 120Ω 终端电阻（接入已终端化实车总线或短接测试时建议关闭）"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={cfg.term_120_ohm ?? false}
+                      disabled={running}
+                      onChange={(e) => updateChannel(ch, { term_120_ohm: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                    120Ω
+                  </label>
+                )}
                 {isZqwlLike && (
                   <label className="flex cursor-pointer items-center gap-1 text-[0.75rem] text-slate-700 dark:text-slate-300">
                     <input

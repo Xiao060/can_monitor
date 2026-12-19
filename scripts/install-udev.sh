@@ -10,7 +10,7 @@ if [[ ! -f "$RULE_SRC" ]]; then
   exit 1
 fi
 
-echo "Installing ZQWL udev rules to $RULE_DST (requires sudo)..."
+echo "Installing ZQWL / TOSUN TSMaster udev rules to $RULE_DST (requires sudo)..."
 sudo install -Dm644 "$RULE_SRC" "$RULE_DST"
 sudo udevadm control --reload-rules
 sudo udevadm trigger
@@ -25,4 +25,4 @@ for grp in uucp dialout; do
   fi
 done
 
-echo "Done! Please unplug and replug your ZQWL-UCANFD-200U analyzer."
+echo "Done! Please unplug and replug your ZQWL / TOSUN TSMaster analyzer."

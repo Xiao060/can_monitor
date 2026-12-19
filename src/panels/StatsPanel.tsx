@@ -53,27 +53,31 @@ export function StatsPanel() {
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto bg-slate-100 p-3 text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
-      {/* Dual-Channel Cards */}
+      {/* Per-Channel Cards (1ch / 2ch / 4ch adaptive) */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        {[0, 1].map((ch) => {
+        {Array.from(
+          { length: Math.max(1, Math.min(4, status?.channelCount ?? 2)) },
+          (_, ch) => ch
+        ).map((ch) => {
           const c = channels[ch];
           const b = breakdown[ch];
           const load = c?.busLoadPct ?? 0;
+          const baseBars = ["bg-sky-500", "bg-emerald-500", "bg-amber-500", "bg-violet-500"];
+          const titleColors = [
+            "text-sky-700 dark:text-sky-300",
+            "text-emerald-700 dark:text-emerald-300",
+            "text-amber-700 dark:text-amber-300",
+            "text-violet-700 dark:text-violet-300",
+          ];
           const barColor =
-            load > 75 ? "bg-rose-500" : load > 50 ? "bg-amber-500" : ch === 0 ? "bg-sky-500" : "bg-emerald-500";
+            load > 75 ? "bg-rose-500" : load > 50 ? "bg-amber-500" : baseBars[ch % baseBars.length];
           return (
             <section
               key={ch}
               className="rounded-md border border-slate-300 bg-white p-3 dark:border-slate-700 dark:bg-[#1c2331]"
             >
               <div className="mb-2 flex items-center justify-between">
-                <span
-                  className={`font-bold ${
-                    ch === 0
-                      ? "text-sky-700 dark:text-sky-300"
-                      : "text-emerald-700 dark:text-emerald-300"
-                  }`}
-                >
+                <span className={`font-bold ${titleColors[ch % titleColors.length]}`}>
                   CAN{ch} 通道统计
                 </span>
                 <span className="font-mono-code text-[0.75rem] text-slate-700 dark:text-slate-200">

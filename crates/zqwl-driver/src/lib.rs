@@ -8,6 +8,7 @@ pub mod replay;
 pub mod session;
 pub mod socketcan;
 pub mod transport;
+pub mod tsmaster;
 
 pub use ai_bridge::{AiBusSummaryDto, CanSessionHandle};
 pub use local_api::{
@@ -15,13 +16,14 @@ pub use local_api::{
 };
 pub use pcan_win::{PCAN_PREFIX, PcanDeviceInfo, scan_pcan_devices};
 pub use plotting::{PlotSeriesDataDto, PlotSeriesDef, PlotSnapshotDto, PlotSource, PlotStore};
-pub use socketcan::{SOCKETCAN_PREFIX, SocketCanDeviceInfo, scan_socketcan_devices};
 pub use proto_hub::{ProtoHub, RelayConfigDto, TesterPresentStatusDto};
 pub use protocol::{CFG_FRAME_LEN, ConfigResponse, ProtocolError, StreamDecoder, WireEvent};
 pub use replay::{ReplayEngine, ReplayStatusDto};
 pub use session::{
     BaudDetectResult, BusLoadSample, CanSession, ChannelLiveStatus, DataRule, DeviceEntry,
-    HwFilterConfigDto, PeriodicTxTask, SendFrameRequest, SessionReader, SessionStatusDto,
-    StartChannelsRequest, StatsSnapshotDto, TriggerRule,
+    HwFilterConfigDto, MAX_CHANNELS, PeriodicTxTask, SendFrameRequest, SessionReader,
+    SessionStatusDto, StartChannelsRequest, StatsSnapshotDto, TriggerRule,
 };
+pub use socketcan::{SOCKETCAN_PREFIX, SocketCanDeviceInfo, scan_socketcan_devices};
+pub use tsmaster::{TSMASTER_PREFIX, TsMasterDevice, TsMasterDeviceInfo, scan_tsmaster_devices};
 pub use transport::{DiscoveredDevice, DriverError, ZqwlPort, scan_zqwl_devices};

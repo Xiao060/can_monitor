@@ -88,6 +88,7 @@ export interface CanChannelConfig {
   arb_timing: CustomTiming;
   data_timing: CustomTiming;
   filter_master_enable: boolean;
+  term_120_ohm?: boolean;
   reserved: [number, number];
 }
 
@@ -143,7 +144,7 @@ export interface SessionStatusDto {
 
 export interface StartChannelsRequest {
   channels: CanChannelConfig[];
-  enabled: [boolean, boolean];
+  enabled: boolean[];
   saveToFlash: boolean;
 }
 

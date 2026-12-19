@@ -556,6 +556,14 @@ pub fn dispatch_tool(
                 .get("can1Enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            let ch2 = args
+                .get("can2Enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ch3 = args
+                .get("can3Enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let arb = arb_from_kbps(arb_kbps)?;
             let data = data_from_kbps(data_kbps)?;
             let mut sess = handle.session.lock().unwrap();
@@ -563,8 +571,10 @@ pub fn dispatch_tool(
                 channels: vec![
                     CanChannelConfig::preset(0, arb, data),
                     CanChannelConfig::preset(1, arb, data),
+                    CanChannelConfig::preset(2, arb, data),
+                    CanChannelConfig::preset(3, arb, data),
                 ],
-                enabled: [ch0, ch1],
+                enabled: vec![ch0, ch1, ch2, ch3],
                 save_to_flash: false,
             })?;
             if let Some(fps) = args.get("mockTrafficFps").and_then(Value::as_u64) {
@@ -1100,11 +1110,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "can_connect",
-            "description": "Connect to a CAN/CAN-FD analyzer (ZQWL serial, Linux socketcan://can0 such as PEAK PCAN-USB, Windows pcan://PCAN_USBBUS1, or mock://virtual-200u). Auto-selects first real device if portName omitted.",
+            "description": "Connect to a CAN/CAN-FD analyzer (ZQWL serial, TOSUN TSMaster tsmaster://, Linux socketcan://can0 such as PEAK PCAN-USB, Windows pcan://PCAN_USBBUS1, or mock://virtual-200u). Auto-selects first real device if portName omitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "portName": { "type": "string", "description": "Port/URI (e.g. /dev/ttyACM0, COM3, socketcan://can0, pcan://PCAN_USBBUS1, or mock://virtual-200u)" }
+                    "portName": { "type": "string", "description": "Port/URI (e.g. /dev/ttyACM0, COM3, tsmaster://<serial>, socketcan://can0, pcan://PCAN_USBBUS1, or mock://virtual-200u)" }
                 }
             }
         },

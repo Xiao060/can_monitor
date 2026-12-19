@@ -28,28 +28,43 @@ export const PLOT_PALETTE = [
   "#818cf8", // indigo
 ];
 
-export const DEFAULT_CHANNEL_CONFIGS: [CanChannelConfig, CanChannelConfig] = [
-  {
-    channel: 0,
+function makeDefaultChannelConfig(channel: number): CanChannelConfig {
+  return {
+    channel,
     use_custom_baud: false,
     arb_baud: "Kbps500",
     data_baud: "Kbps2000",
     arb_timing: { sjw: 0, tseg1: 14, tseg2: 3, brp: 6 },
     data_timing: { sjw: 0, tseg1: 11, tseg2: 2, brp: 2 },
     filter_master_enable: false,
+    term_120_ohm: false,
     reserved: [0, 0],
-  },
-  {
-    channel: 1,
-    use_custom_baud: false,
-    arb_baud: "Kbps500",
-    data_baud: "Kbps2000",
-    arb_timing: { sjw: 0, tseg1: 14, tseg2: 3, brp: 6 },
-    data_timing: { sjw: 0, tseg1: 11, tseg2: 2, brp: 2 },
-    filter_master_enable: false,
-    reserved: [0, 0],
-  },
+  };
+}
+
+export const DEFAULT_CHANNEL_CONFIGS: CanChannelConfig[] = [
+  makeDefaultChannelConfig(0),
+  makeDefaultChannelConfig(1),
+  makeDefaultChannelConfig(2),
+  makeDefaultChannelConfig(3),
 ];
+
+function normalizeChannelConfigs(saved?: CanChannelConfig[]): CanChannelConfig[] {
+  return [0, 1, 2, 3].map((ch) => ({
+    ...makeDefaultChannelConfig(ch),
+    ...(saved?.[ch] ?? {}),
+    channel: ch,
+  }));
+}
+
+function normalizeEnabledChannels(saved?: boolean[]): boolean[] {
+  return [
+    saved?.[0] ?? true,
+    saved?.[1] ?? true,
+    saved?.[2] ?? false,
+    saved?.[3] ?? false,
+  ];
+}
 
 const PREFS_STORAGE_KEY = "zqwl-workspace-prefs-v1";
 
@@ -121,8 +136,8 @@ export const MENU_BAR_PRESETS: Record<
 };
 
 interface SavedPrefs {
-  draftConfigs?: [CanChannelConfig, CanChannelConfig];
-  enabledChannels?: [boolean, boolean];
+  draftConfigs?: CanChannelConfig[];
+  enabledChannels?: boolean[];
   periodicTasks?: PeriodicTxTask[];
   triggerRules?: TriggerRule[];
   autoReconnect?: boolean;
@@ -143,10 +158,10 @@ function loadSavedPrefs(): SavedPrefs {
 interface WorkbenchContextValue {
   status: SessionStatusDto | null;
   devices: DeviceEntry[];
-  draftConfigs: [CanChannelConfig, CanChannelConfig];
-  setDraftConfigs: React.Dispatch<React.SetStateAction<[CanChannelConfig, CanChannelConfig]>>;
-  enabledChannels: [boolean, boolean];
-  setEnabledChannels: React.Dispatch<React.SetStateAction<[boolean, boolean]>>;
+  draftConfigs: CanChannelConfig[];
+  setDraftConfigs: React.Dispatch<React.SetStateAction<CanChannelConfig[]>>;
+  enabledChannels: boolean[];
+  setEnabledChannels: React.Dispatch<React.SetStateAction<boolean[]>>;
   saveToFlash: boolean;
   setSaveToFlash: React.Dispatch<React.SetStateAction<boolean>>;
   autoReconnect: boolean;
@@ -214,11 +229,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const [status, setStatus] = useState<SessionStatusDto | null>(null);
   const [devices, setDevices] = useState<DeviceEntry[]>([]);
-  const [draftConfigs, setDraftConfigs] = useState<[CanChannelConfig, CanChannelConfig]>(
-    () => initialPrefs.current?.draftConfigs ?? DEFAULT_CHANNEL_CONFIGS
+  const [draftConfigs, setDraftConfigs] = useState<CanChannelConfig[]>(
+    () => normalizeChannelConfigs(initialPrefs.current?.draftConfigs)
   );
-  const [enabledChannels, setEnabledChannels] = useState<[boolean, boolean]>(
-    () => initialPrefs.current?.enabledChannels ?? [true, true]
+  const [enabledChannels, setEnabledChannels] = useState<boolean[]>(
+    () => normalizeEnabledChannels(initialPrefs.current?.enabledChannels)
   );
   const [saveToFlash, setSaveToFlash] = useState(false);
   const [autoReconnect, setAutoReconnect] = useState(
@@ -327,7 +342,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const st = await canApi.connectDevice(portName);
       setStatus(st);
       if (st.channelConfigs.length >= 2) {
-        setDraftConfigs([st.channelConfigs[0], st.channelConfigs[1]]);
+        setDraftConfigs((prev) =>
+          normalizeChannelConfigs(
+            [0, 1, 2, 3].map((ch) => st.channelConfigs[ch] ?? prev[ch])
+          )
+        );
       }
       if (!st.isMock && st.portName) {
         lastRealDeviceRef.current = { portName: st.portName, wasRunning: false };

@@ -107,8 +107,11 @@ export function HwFilterPanel() {
           onChange={(e) => switchChannel(Number(e.target.value))}
           className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
         >
-          <option value={0}>CAN0</option>
-          <option value={1}>CAN1</option>
+          {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+            <option key={ch} value={ch}>
+              CAN{ch}
+            </option>
+          ))}
         </select>
 
         <label className="flex cursor-pointer items-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2 py-1 font-medium dark:border-slate-600 dark:bg-[#141923]">

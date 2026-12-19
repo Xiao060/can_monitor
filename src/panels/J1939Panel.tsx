@@ -31,7 +31,7 @@ function LampPill({ label, state, activeClass }: { label: string; state: number;
 }
 
 export function J1939Panel() {
-  const { setErrorMsg } = useWorkbench();
+  const { status, setErrorMsg } = useWorkbench();
   const [subTab, setSubTab] = useState<"pgns" | "dm" | "tp">("pgns");
   const [snap, setSnap] = useState<J1939SnapshotDto | null>(null);
   const [channel, setChannel] = useState(0);
@@ -127,8 +127,11 @@ export function J1939Panel() {
           onChange={(e) => setChannel(Number(e.target.value))}
           className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs dark:border-slate-600 dark:bg-[#141923]"
         >
-          <option value={0}>CAN0</option>
-          <option value={1}>CAN1</option>
+          {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+            <option key={ch} value={ch}>
+              CAN{ch}
+            </option>
+          ))}
         </select>
 
         <button

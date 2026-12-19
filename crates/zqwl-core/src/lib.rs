@@ -417,6 +417,8 @@ pub struct CanChannelConfig {
     pub arb_timing: CustomTiming,
     pub data_timing: CustomTiming,
     pub filter_master_enable: bool,
+    #[serde(default)]
+    pub term_120_ohm: bool,
     pub reserved: [u8; 2],
 }
 
@@ -430,6 +432,7 @@ impl CanChannelConfig {
             arb_timing: CustomTiming::default(),
             data_timing: CustomTiming::default(),
             filter_master_enable: false,
+            term_120_ohm: false,
             reserved: [0, 0],
         }
     }

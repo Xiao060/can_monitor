@@ -71,6 +71,7 @@ function triggerDownload(filename: string, url: string) {
 
 export function PlotPanel() {
   const {
+    status,
     theme,
     fontScale,
     dbcs,
@@ -535,8 +536,11 @@ export function PlotPanel() {
               className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[0.75rem] dark:border-slate-600 dark:bg-[#141923]"
             >
               <option value="all">全部通道</option>
-              <option value="0">仅 CAN0</option>
-              <option value="1">仅 CAN1</option>
+              {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+                <option key={ch} value={String(ch)}>
+                  仅 CAN{ch}
+                </option>
+              ))}
             </select>
             <button
               type="button"

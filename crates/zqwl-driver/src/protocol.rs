@@ -276,6 +276,7 @@ pub fn decode_config_frame(raw: [u8; CFG_FRAME_LEN]) -> ConfigResponse {
                     brp: u16::from_be_bytes([p[11], p[12]]),
                 },
                 filter_master_enable: p[13] != 0,
+                term_120_ohm: false,
                 reserved: [p[14], p[15]],
             };
             ConfigResponse::CanParams {
