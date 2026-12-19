@@ -148,7 +148,8 @@ export function DevicePanel() {
   const isSocketCan = activePortName.startsWith("socketcan://");
   const isPcanWin = activePortName.startsWith("pcan://");
   const isTsMaster = activePortName.startsWith("tsmaster://");
-  const isSerialCanFd = !isSocketCan && !isPcanWin && !isTsMaster;
+  const isH7Tool = activePortName.startsWith("h7tool://");
+  const isSerialCanFd = !isSocketCan && !isPcanWin && !isTsMaster && !isH7Tool;
   const channelCount = connected
     ? (status?.channelCount ?? 2)
     : (selectedDevice?.channelCount ?? 2);
@@ -173,7 +174,7 @@ export function DevicePanel() {
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
             <Cpu className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-            设备连接（TSMaster / PCAN / SocketCAN / ZQWL）
+            设备连接（TSMaster / H7-TOOL / PCAN / SocketCAN）
           </span>
           <button
             type="button"
@@ -273,6 +274,11 @@ export function DevicePanel() {
         {isTsMaster && (
           <div className="mt-2 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[0.7rem] text-emerald-800 dark:text-emerald-200">
             TOSUN TSMaster 硬件模式（支持 CAN 2.0 / ISO CAN-FD；丝印 CAN1..CAN{channelCount} 对应 CAN0..CAN{channelCount - 1}；短接环回 4M/5M 时请勿双端同时勾选 120Ω，仅单端勾选或均不勾选即可）。
+          </div>
+        )}
+        {isH7Tool && (
+          <div className="mt-2 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[0.7rem] text-amber-900 dark:text-amber-200">
+            Armfly H7-TOOL 原生 USB HID 模式（单通道 CAN 2.0 / CAN-FD，支持自动波特率分频、硬件 TEC/REC 监控，无需安装 Wine 或额外驱动；硬件本体不含 120Ω 终端电阻）。
           </div>
         )}
       </section>

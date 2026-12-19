@@ -1,4 +1,5 @@
 pub mod ai_bridge;
+pub mod h7tool;
 pub mod local_api;
 pub mod pcan_win;
 pub mod plotting;
@@ -11,6 +12,7 @@ pub mod transport;
 pub mod tsmaster;
 
 pub use ai_bridge::{AiBusSummaryDto, CanSessionHandle};
+pub use h7tool::{H7TOOL_PREFIX, H7ToolDevice, H7ToolDeviceInfo, H7ToolEvent, scan_h7tool_devices};
 pub use local_api::{
     DEFAULT_LOCAL_API_PORT, LocalApiClient, LocalApiHealth, LocalApiInfo, LocalApiServer,
 };

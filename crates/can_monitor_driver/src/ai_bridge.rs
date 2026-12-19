@@ -1130,16 +1130,16 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "can_scan_devices",
-            "description": "Scan connected CAN/CAN-FD analyzers (TOSUN TSMaster, PEAK PCAN, SocketCAN, ZQWL) and include the virtual mock device.",
+            "description": "Scan connected CAN/CAN-FD analyzers (TOSUN TSMaster, Armfly H7-TOOL, PEAK PCAN, SocketCAN, ZQWL) and include the virtual mock device.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "can_connect",
-            "description": "Connect to a CAN/CAN-FD analyzer (ZQWL serial, TOSUN TSMaster tsmaster://, Linux socketcan://can0 such as PEAK PCAN-USB, Windows pcan://PCAN_USBBUS1, or mock://virtual-200u). Auto-selects first real device if portName omitted.",
+            "description": "Connect to a CAN/CAN-FD analyzer (ZQWL serial, TOSUN TSMaster tsmaster://, Armfly H7-TOOL h7tool://, Linux socketcan://can0 such as PEAK PCAN-USB, Windows pcan://PCAN_USBBUS1, or mock://virtual-200u). Auto-selects first real device if portName omitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "portName": { "type": "string", "description": "Port/URI (e.g. /dev/ttyACM0, COM3, tsmaster://<serial>, socketcan://can0, pcan://PCAN_USBBUS1, or mock://virtual-200u)" }
+                    "portName": { "type": "string", "description": "Port/URI (e.g. /dev/ttyACM0, COM3, tsmaster://<serial>, h7tool://<serial>, socketcan://can0, pcan://PCAN_USBBUS1, or mock://virtual-200u)" }
                 }
             }
         },

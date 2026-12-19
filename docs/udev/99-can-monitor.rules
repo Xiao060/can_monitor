@@ -1,5 +1,6 @@
 # CAN Monitor USB CAN / CAN-FD analyzer udev rules
 # - TOSUN TSMaster USB CAN / CAN-FD / LIN series (VID: 0x5453, e.g. TC1011/TC1014/TC1016/TC1026/TC1034)
+# - Armfly H7-TOOL USB HID CAN / CAN-FD analyzer (VID: 0xC251, PID: 0xF00A)
 # - ZQWL USBCAN / USBCANFD series (VID: 0x3562, PID: 0x0100..0x0105)
 # Install:
 #   sudo cp docs/udev/99-can-monitor.rules /etc/udev/rules.d/
@@ -15,3 +16,7 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="3562", ATTRS{idProduct}=="0105", MODE="0666"
 # TOSUN TSMaster hardware (libTSH.so uses libusb on usb nodes; hidraw included for HID utilities)
 SUBSYSTEM=="usb", ATTR{idVendor}=="5453", MODE="0666", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="5453", MODE="0666", TAG+="uaccess"
+
+# Armfly H7-TOOL USB HID Communication & CMSIS-DAP
+SUBSYSTEM=="usb", ATTR{idVendor}=="c251", ATTR{idProduct}=="f00a", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="c251", ATTRS{idProduct}=="f00a", MODE="0666", TAG+="uaccess"

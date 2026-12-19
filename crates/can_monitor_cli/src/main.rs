@@ -118,7 +118,7 @@ fn resolve_port(explicit: Option<String>) -> Result<String, String> {
         .find(|d| !d.is_mock)
         .map(|d| d.port_name)
         .ok_or_else(|| {
-            "no CAN analyzer found (ZQWL / TSMaster / SocketCAN / PCAN); pass --port mock://virtual-200u for virtual mode"
+            "no CAN analyzer found (TSMaster / H7-TOOL / SocketCAN / PCAN / ZQWL); pass --port mock://virtual-200u for virtual mode"
                 .into()
         })
 }
@@ -237,7 +237,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
         .filter(|d| !d.is_mock)
         .collect();
     if devs.is_empty() {
-        println!("No CAN/CANFD devices found (ZQWL / TSMaster / SocketCAN / PCAN).");
+        println!("No CAN/CANFD devices found (TSMaster / H7-TOOL / SocketCAN / PCAN / ZQWL).");
         return Ok(());
     }
     for (i, d) in devs.iter().enumerate() {

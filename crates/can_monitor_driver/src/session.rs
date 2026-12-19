@@ -17,6 +17,7 @@ use can_monitor_core::{
 use can_monitor_dbc::DbcManager;
 use can_monitor_log::{LogFormat, RecorderStatusDto, StreamRecorder};
 
+use crate::h7tool::{H7TOOL_PREFIX, H7ToolDevice, H7ToolEvent, scan_h7tool_devices};
 use crate::pcan_win::{PCAN_PREFIX, PcanChannel, PcanDeviceInfo, scan_pcan_devices};
 use crate::plotting::PlotStore;
 use crate::proto_hub::ProtoHub;
@@ -393,6 +394,7 @@ enum ConnectedBackend {
     SocketCan(SocketCanDeviceInfo),
     Pcan(PcanDeviceInfo),
     TsMaster(Arc<TsMasterDevice>),
+    H7Tool(Arc<H7ToolDevice>),
     Mock,
 }
 
@@ -681,6 +683,19 @@ impl CanSession {
                 is_mock: false,
             });
         }
+        for h7 in scan_h7tool_devices() {
+            out.push(DeviceEntry {
+                port_name: h7.port_name,
+                label: h7.label,
+                vid: h7.vid,
+                pid: h7.pid,
+                kind: h7.kind,
+                channel_count: h7.channel_count,
+                supports_fd: h7.supports_fd,
+                usb_serial: h7.serial,
+                is_mock: false,
+            });
+        }
         out.push(DeviceEntry {
             port_name: MOCK_PORT_ID.into(),
             label: "Mock Virtual CAN-FD 2ch (离线仿真/压测)".into(),
@@ -835,6 +850,32 @@ impl CanSession {
             return Ok(self.status());
         }
 
+        if port_name.starts_with(H7TOOL_PREFIX) {
+            let dev = Arc::new(H7ToolDevice::open(port_name)?);
+            let info = dev.info.clone();
+            self.device_info = Some(DeviceInfo {
+                model: info.model.clone(),
+                firmware: dev.backend_label(),
+            });
+            self.hw_serial = info
+                .serial
+                .clone()
+                .or_else(|| Some(format!("USB {:04X}:{:04X}", info.vid, info.pid)));
+            self.channel_count = 1;
+            self.supports_fd = info.supports_fd;
+            self.port_name = Some(info.port_name.clone());
+            self.backend = Some(ConnectedBackend::H7Tool(dev));
+            self.sync_meta();
+
+            let mut st = self.stats.lock().unwrap();
+            *st = LiveStats::new(self.session_start);
+            st.connected = true;
+            st.channels[0].arb_kbps = self.channel_configs[0].effective_arb_kbps();
+            st.channels[0].data_kbps = self.channel_configs[0].effective_data_kbps();
+            drop(st);
+            return Ok(self.status());
+        }
+
         let mut port = ZqwlPort::open(port_name).map_err(|e| e.to_string())?;
         // Stop active channels first; if 0x32 fails with EndpointStalled, fail fast immediately.
         if let Err(e) = port.stop_all_channels() {
@@ -926,7 +967,8 @@ impl CanSession {
                 ConnectedBackend::Mock
                 | ConnectedBackend::SocketCan(_)
                 | ConnectedBackend::Pcan(_)
-                | ConnectedBackend::TsMaster(_),
+                | ConnectedBackend::TsMaster(_)
+                | ConnectedBackend::H7Tool(_),
             ) => Ok(HwFilterConfigDto {
                 channel,
                 master_enable: self.channel_configs[channel as usize].filter_master_enable,
@@ -997,7 +1039,8 @@ impl CanSession {
                 ConnectedBackend::Mock
                 | ConnectedBackend::SocketCan(_)
                 | ConnectedBackend::Pcan(_)
-                | ConnectedBackend::TsMaster(_),
+                | ConnectedBackend::TsMaster(_)
+                | ConnectedBackend::H7Tool(_),
             ) => Ok(HwFilterConfigDto {
                 channel: ch,
                 master_enable: effective_master,
@@ -1266,6 +1309,62 @@ impl CanSession {
                 }
                 Ok(BaudDetectResult {
                     channel,
+                    found: false,
+                    arb_baud: None,
+                    arb_kbps: None,
+                    rx_frames: 0,
+                    tested_kbps: tested,
+                })
+            }
+            Some(ConnectedBackend::H7Tool(dev)) => {
+                if channel != 0 {
+                    return Err("H7-TOOL 单通道设备仅支持 CAN0".into());
+                }
+                let mut events = Vec::with_capacity(64);
+                for baud in candidates {
+                    tested.push(baud.kbps());
+                    let data_kbps = if baud.kbps() >= 500 { 2000 } else { baud.kbps() };
+                    if dev.start_channel(baud.kbps(), data_kbps).is_err() {
+                        continue;
+                    }
+                    let deadline = Instant::now() + Duration::from_millis(step_ms);
+                    let mut rx_frames = 0u32;
+                    let mut max_rec = 0u8;
+                    while Instant::now() < deadline {
+                        events.clear();
+                        if dev.receive_batch(0, &mut events).is_ok() {
+                            for ev in &events {
+                                match ev {
+                                    H7ToolEvent::Frame(_) => {
+                                        rx_frames += 1;
+                                    }
+                                    H7ToolEvent::BusStatus { rec, .. } => {
+                                        max_rec = max_rec.max(*rec);
+                                    }
+                                }
+                            }
+                        }
+                        if rx_frames >= 2 && max_rec < 16 {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(4));
+                    }
+                    dev.stop_channel();
+                    if rx_frames > 0 && max_rec < 16 {
+                        self.channel_configs[0].use_custom_baud = false;
+                        self.channel_configs[0].arb_baud = baud;
+                        return Ok(BaudDetectResult {
+                            channel: 0,
+                            found: true,
+                            arb_baud: Some(baud),
+                            arb_kbps: Some(baud.kbps()),
+                            rx_frames,
+                            tested_kbps: tested,
+                        });
+                    }
+                }
+                Ok(BaudDetectResult {
+                    channel: 0,
                     found: false,
                     arb_baud: None,
                     arb_kbps: None,
@@ -1676,6 +1775,79 @@ impl CanSession {
                     tx_handle: Some(tx_handle),
                 });
             }
+            Some(ConnectedBackend::H7Tool(dev)) => {
+                let arb_kbps = configs[0].arb_baud.kbps();
+                let data_kbps = configs[0].data_baud.kbps();
+                if let Err(e) = dev.start_channel(arb_kbps, data_kbps) {
+                    self.backend = Some(ConnectedBackend::H7Tool(dev));
+                    self.stats.lock().unwrap().running = false;
+                    return Err(e);
+                }
+                {
+                    let mut st = stats.lock().unwrap();
+                    st.channels[0].arb_kbps = arb_kbps;
+                    st.channels[0].data_kbps = data_kbps;
+                }
+                self.backend = Some(ConnectedBackend::H7Tool(Arc::clone(&dev)));
+
+                let dev_rx = Arc::clone(&dev);
+                let stop_rx = Arc::clone(&stop_flag);
+                let store_rx = Arc::clone(&store);
+                let dbc_rx = Arc::clone(&dbc);
+                let plot_rx = Arc::clone(&plot);
+                let proto_rx = Arc::clone(&proto);
+                let rec_rx = Arc::clone(&recorder);
+                let stats_rx = Arc::clone(&stats);
+                let trig_rx = Arc::clone(&triggers);
+                let tx_for_triggers = tx_sender.clone();
+                let rx_handle = thread::spawn(move || {
+                    run_h7tool_rx(
+                        dev_rx,
+                        stop_rx,
+                        store_rx,
+                        dbc_rx,
+                        plot_rx,
+                        proto_rx,
+                        rec_rx,
+                        stats_rx,
+                        trig_rx,
+                        tx_for_triggers,
+                        started_at,
+                    );
+                });
+
+                let stop_tx = Arc::clone(&stop_flag);
+                let store_tx = Arc::clone(&store);
+                let dbc_tx = Arc::clone(&dbc);
+                let plot_tx = Arc::clone(&plot);
+                let proto_tx = Arc::clone(&proto);
+                let rec_tx = Arc::clone(&recorder);
+                let stats_tx = Arc::clone(&stats);
+                let tx_handle = thread::spawn(move || {
+                    let _ = run_hw_tx(
+                        dev,
+                        tx_rx,
+                        stop_tx,
+                        store_tx,
+                        dbc_tx,
+                        plot_tx,
+                        proto_tx,
+                        rec_tx,
+                        stats_tx,
+                        configs,
+                        initial_periodic,
+                        started_at,
+                    );
+                    None
+                });
+
+                self.workers = Some(RunningWorkers {
+                    stop_flag,
+                    tx_sender,
+                    rx_handle: Some(rx_handle),
+                    tx_handle: Some(tx_handle),
+                });
+            }
             Some(ConnectedBackend::Mock) => {
                 self.backend = Some(ConnectedBackend::Mock);
                 let stop_rx = Arc::clone(&stop_flag);
@@ -1763,6 +1935,9 @@ impl CanSession {
         }
         if let Some(ConnectedBackend::TsMaster(ref dev)) = self.backend {
             dev.stop_channels(self.channel_count);
+        }
+        if let Some(ConnectedBackend::H7Tool(ref dev)) = self.backend {
+            dev.stop_channel();
         }
         let mut st = self.stats.lock().unwrap();
         st.running = false;
@@ -2135,6 +2310,92 @@ impl FrameSender for Arc<PcanChannel> {
 impl FrameSender for Arc<TsMasterDevice> {
     fn send_one(&mut self, frame: &CanFrame) -> Result<(), String> {
         TsMasterDevice::send_frame(self, frame)
+    }
+}
+
+impl FrameSender for Arc<H7ToolDevice> {
+    fn send_one(&mut self, frame: &CanFrame) -> Result<(), String> {
+        H7ToolDevice::send_frame(self, frame)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_h7tool_rx(
+    dev: Arc<H7ToolDevice>,
+    stop: Arc<AtomicBool>,
+    store: Arc<RwLock<FrameStore>>,
+    dbc: Arc<RwLock<DbcManager>>,
+    plot: Arc<RwLock<PlotStore>>,
+    proto: Arc<ProtoHub>,
+    recorder: Arc<Mutex<Option<StreamRecorder>>>,
+    stats: Arc<Mutex<LiveStats>>,
+    triggers: Arc<Mutex<Vec<TriggerRule>>>,
+    tx_sender: Sender<TxCmd>,
+    started_at: Instant,
+) {
+    let mut events = Vec::with_capacity(256);
+    while !stop.load(Ordering::Acquire) {
+        events.clear();
+        let ts = started_at.elapsed().as_micros() as u64;
+        match dev.receive_batch(ts, &mut events) {
+            Ok(0) => {
+                stats.lock().unwrap().maybe_roll_window();
+                let sleep_ms = if dev.has_pending_tx() { 1 } else { 2 };
+                thread::sleep(Duration::from_millis(sleep_ms));
+            }
+            Ok(_) => {
+                let mut frames_batch = Vec::with_capacity(events.len());
+                {
+                    let mut st = stats.lock().unwrap();
+                    for ev in events.drain(..) {
+                        match ev {
+                            H7ToolEvent::Frame(f) => {
+                                st.record_frame(&f);
+                                frames_batch.push(f);
+                            }
+                            H7ToolEvent::BusStatus {
+                                channel,
+                                bus_state,
+                                tec,
+                                rec,
+                            } => {
+                                let ch = channel as usize;
+                                if ch < MAX_CHANNELS {
+                                    st.channels[ch].bus_state = bus_state;
+                                    st.channels[ch].tec = tec;
+                                    st.channels[ch].rec = rec;
+                                }
+                            }
+                        }
+                    }
+                    st.maybe_roll_window();
+                }
+                if !frames_batch.is_empty() {
+                    for f in &frames_batch {
+                        evaluate_triggers(f, &triggers, &tx_sender);
+                        if let Some(fwd) = proto.maybe_relay_target(f) {
+                            let _ = tx_sender.send(TxCmd::SendTriggerReply {
+                                frame: fwd,
+                                due: Instant::now(),
+                            });
+                        }
+                    }
+                    fanout_batch(&frames_batch, &dbc, &plot, &proto, &recorder);
+                    let mut guard = store.write().unwrap();
+                    for f in frames_batch {
+                        guard.push(f);
+                    }
+                }
+            }
+            Err(e) => {
+                let mut st = stats.lock().unwrap();
+                st.connected = false;
+                st.running = false;
+                st.last_error = Some(e);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+        }
     }
 }
 
