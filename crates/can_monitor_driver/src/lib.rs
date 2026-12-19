@@ -4,7 +4,6 @@ pub mod pcan_win;
 pub mod plotting;
 pub mod proto_hub;
 pub mod protocol;
-pub mod replay;
 pub mod session;
 pub mod socketcan;
 pub mod tosun_hid;
@@ -19,7 +18,6 @@ pub use pcan_win::{PCAN_PREFIX, PcanDeviceInfo, scan_pcan_devices};
 pub use plotting::{PlotSeriesDataDto, PlotSeriesDef, PlotSnapshotDto, PlotSource, PlotStore};
 pub use proto_hub::{ProtoHub, RelayConfigDto, TesterPresentStatusDto};
 pub use protocol::{CFG_FRAME_LEN, ConfigResponse, ProtocolError, StreamDecoder, WireEvent};
-pub use replay::{ReplayEngine, ReplayStatusDto};
 pub use session::{
     BaudDetectResult, BusLoadSample, CanSession, ChannelLiveStatus, DataRule, DeviceEntry,
     HwFilterConfigDto, MAX_CHANNELS, PeriodicTxTask, SendFrameRequest, SessionReader,

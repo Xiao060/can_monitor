@@ -31,7 +31,7 @@
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "Cross-platform Multi-Hardware CAN / CAN-FD Analyzer Workbench",
-    "longDescription": "Cross-platform CAN/CAN-FD desktop workbench supporting TOSUN TSMaster, PEAK PCAN, SocketCAN, and ZQWL USB analyzers, featuring Trace/Merge, DBC, uPlot realtime plotter, ASC/CSV/ZLOG recording & replay, UDS, CANopen, and SAE J1939.",
+    "longDescription": "Cross-platform CAN/CAN-FD desktop workbench supporting TOSUN TSMaster, PEAK PCAN, SocketCAN, and ZQWL USB analyzers, featuring Trace/Merge, DBC, uPlot realtime plotter, BLF/ASC/CSV/ZLOG offline log viewer & export, UDS, CANopen, and SAE J1939.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

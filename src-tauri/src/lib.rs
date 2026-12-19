@@ -1,11 +1,13 @@
 mod files;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use can_monitor_core::CustomTiming;
 use can_monitor_core::store::{
     FrameStore, MergeRowDto, MergeSnapshotDto, TraceFilter, TraceRowDto, TraceWindowDto,
@@ -14,10 +16,13 @@ use can_monitor_dbc::{BUILTIN_DEMO_DBC, DbcDatabase, DbcManager, DecodedMessageD
 use can_monitor_driver::{
     BaudDetectResult, CanSession, CanSessionHandle, DeviceEntry, HwFilterConfigDto, LocalApiInfo,
     LocalApiServer, PeriodicTxTask, PlotSeriesDef, PlotSnapshotDto, PlotStore, ProtoHub,
-    RelayConfigDto, ReplayEngine, ReplayStatusDto, SendFrameRequest, SessionReader,
-    SessionStatusDto, StartChannelsRequest, StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
+    RelayConfigDto, SendFrameRequest, SessionReader, SessionStatusDto, StartChannelsRequest,
+    StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
 };
-use can_monitor_log::{ExportTraceResult, LogFormat, RecorderStatusDto, export_frames_to_file};
+use can_monitor_log::{
+    ExportTraceResult, LogFormat, OfflineLogMetaDto, OfflineLogStore, OfflineSearchResultDto,
+    OfflineSort, export_frames_to_file,
+};
 use can_monitor_proto::canopen::{
     CanOpenSnapshotDto, EdsSummaryDto, SdoResultDto, build_nmt_frame, build_sync_frame,
 };
@@ -27,6 +32,22 @@ use can_monitor_proto::uds::{
     compute_security_key,
 };
 
+#[derive(Default)]
+struct OfflineImportState {
+    loading: AtomicBool,
+    progress_milli: AtomicU32,
+    cancel: AtomicBool,
+    file_name: Mutex<Option<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogImportProgressDto {
+    loading: bool,
+    progress: f32,
+    file_name: Option<String>,
+}
+
 struct AppState {
     session: Arc<Mutex<CanSession>>,
     reader: SessionReader,
@@ -34,7 +55,8 @@ struct AppState {
     dbc: Arc<RwLock<DbcManager>>,
     plot: Arc<RwLock<PlotStore>>,
     proto: Arc<ProtoHub>,
-    replay: Arc<Mutex<ReplayEngine>>,
+    offline_log: Arc<RwLock<Option<OfflineLogStore>>>,
+    offline_import: Arc<OfflineImportState>,
     local_api: Mutex<Option<LocalApiServer>>,
 }
 
@@ -70,7 +92,8 @@ impl AppState {
             dbc,
             plot,
             proto,
-            replay: Arc::new(Mutex::new(ReplayEngine::new())),
+            offline_log: Arc::new(RwLock::new(None)),
+            offline_import: Arc::new(OfflineImportState::default()),
             local_api: Mutex::new(local_api),
         }
     }
@@ -285,6 +308,43 @@ fn clear_trace(state: State<'_, AppState>) -> SessionStatusDto {
     state.reader.status()
 }
 
+fn enrich_trace_window(win: TraceWindowDto, dbc: &DbcManager) -> EnrichedTraceWindowDto {
+    let enriched = win
+        .rows
+        .into_iter()
+        .map(|base| {
+            let decoded = if base.is_error {
+                None
+            } else {
+                dbc.decode_frame(base.channel, base.id, base.is_extended, &base.data)
+            };
+            EnrichedTraceRowDto { base, decoded }
+        })
+        .collect();
+    EnrichedTraceWindowDto {
+        total: win.total,
+        total_unfiltered: win.total_unfiltered,
+        start: win.start,
+        rows: enriched,
+    }
+}
+
+fn enrich_merge_snapshot(snap: MergeSnapshotDto, dbc: &DbcManager) -> EnrichedMergeSnapshotDto {
+    let enriched = snap
+        .rows
+        .into_iter()
+        .map(|base| {
+            let decoded = dbc.decode_frame(base.channel, base.id, base.is_extended, &base.data);
+            EnrichedMergeRowDto { base, decoded }
+        })
+        .collect();
+    EnrichedMergeSnapshotDto {
+        total: snap.total,
+        current_epoch: snap.current_epoch,
+        rows: enriched,
+    }
+}
+
 #[tauri::command]
 fn get_trace_window(
     state: State<'_, AppState>,
@@ -293,26 +353,9 @@ fn get_trace_window(
     filter: Option<TraceFilter>,
 ) -> EnrichedTraceWindowDto {
     let flt = filter.unwrap_or_default();
-    let TraceWindowDto {
-        total,
-        total_unfiltered,
-        start,
-        rows,
-    } = state.store.read().unwrap().query_window(start, count, &flt);
+    let win = state.store.read().unwrap().query_window(start, count, &flt);
     let dbc = state.dbc.read().unwrap();
-    let enriched = rows
-        .into_iter()
-        .map(|base| {
-            let decoded = dbc.decode_frame(base.channel, base.id, base.is_extended, &base.data);
-            EnrichedTraceRowDto { base, decoded }
-        })
-        .collect();
-    EnrichedTraceWindowDto {
-        total,
-        total_unfiltered,
-        start,
-        rows: enriched,
-    }
+    enrich_trace_window(win, &dbc)
 }
 
 #[tauri::command]
@@ -321,24 +364,9 @@ fn get_merge_rows(
     filter: Option<TraceFilter>,
 ) -> EnrichedMergeSnapshotDto {
     let flt = filter.unwrap_or_default();
-    let MergeSnapshotDto {
-        total,
-        current_epoch,
-        rows,
-    } = state.store.read().unwrap().query_merge(&flt);
+    let snap = state.store.read().unwrap().query_merge(&flt);
     let dbc = state.dbc.read().unwrap();
-    let enriched = rows
-        .into_iter()
-        .map(|base| {
-            let decoded = dbc.decode_frame(base.channel, base.id, base.is_extended, &base.data);
-            EnrichedMergeRowDto { base, decoded }
-        })
-        .collect();
-    EnrichedMergeSnapshotDto {
-        total,
-        current_epoch,
-        rows: enriched,
-    }
+    enrich_merge_snapshot(snap, &dbc)
 }
 
 #[tauri::command]
@@ -464,114 +492,216 @@ fn export_plot_csv(state: State<'_, AppState>) -> String {
     state.plot.read().unwrap().export_csv()
 }
 
-// ---------- Phase 3: Streaming Recorder & Replay Commands ----------
+// ---------- Offline Log Viewer (BLF / ASC / CSV / ZLOG) Commands ----------
+
+async fn load_offline_path(
+    app: AppHandle,
+    offline_log: Arc<RwLock<Option<OfflineLogStore>>>,
+    import_state: Arc<OfflineImportState>,
+    path: PathBuf,
+) -> Result<OfflineLogMetaDto, String> {
+    if import_state
+        .loading
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("已有日志文件正在导入中，请等待完成或先取消".into());
+    }
+    import_state.cancel.store(false, Ordering::Release);
+    import_state.progress_milli.store(0, Ordering::Release);
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    *import_state.file_name.lock().unwrap() = Some(fname);
+
+    let imp = Arc::clone(&import_state);
+    let res = run_blocking(move || {
+        let mut on_progress = |p: f32| {
+            let m = (p.clamp(0.0, 1.0) * 1000.0).round() as u32;
+            imp.progress_milli.store(m, Ordering::Relaxed);
+        };
+        let loaded = OfflineLogStore::load_file(&path, &mut on_progress, &imp.cancel);
+        imp.loading.store(false, Ordering::Release);
+        loaded
+    })
+    .await;
+
+    match res {
+        Ok(store) => {
+            let meta = store.meta();
+            *offline_log.write().unwrap() = Some(store);
+            let _ = app.emit("can-monitor:offline-log-changed", &meta);
+            Ok(meta)
+        }
+        Err(e) => {
+            import_state.loading.store(false, Ordering::Release);
+            Err(e)
+        }
+    }
+}
 
 #[tauri::command]
-async fn start_recording(
+async fn import_log_dialog(
+    app: AppHandle,
     state: State<'_, AppState>,
-    path: Option<String>,
-    format: LogFormat,
-) -> Result<RecorderStatusDto, String> {
-    let reader = state.reader.clone();
-    run_blocking(move || {
-        let target = path.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            format!("recordings/capture_{ts}.{}", format.extension())
-        });
-        reader.start_recording(target, format)
-    })
+) -> Result<Option<OfflineLogMetaDto>, String> {
+    let Some(path) = files::pick_open_file(
+        "导入 CAN/CAN-FD 日志文件",
+        "CAN 日志 (*.blf, *.asc, *.csv, *.zlog)",
+        &["blf", "asc", "csv", "zlog", "txt"],
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let meta = load_offline_path(
+        app,
+        Arc::clone(&state.offline_log),
+        Arc::clone(&state.offline_import),
+        path,
+    )
+    .await?;
+    Ok(Some(meta))
+}
+
+#[tauri::command]
+async fn import_log_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<OfflineLogMetaDto, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("日志路径为空".into());
+    }
+    load_offline_path(
+        app,
+        Arc::clone(&state.offline_log),
+        Arc::clone(&state.offline_import),
+        PathBuf::from(trimmed),
+    )
     .await
 }
 
 #[tauri::command]
-async fn stop_recording(state: State<'_, AppState>) -> Result<RecorderStatusDto, String> {
-    let reader = state.reader.clone();
-    run_blocking(move || Ok(reader.stop_recording())).await
+fn cancel_log_import(state: State<'_, AppState>) {
+    state.offline_import.cancel.store(true, Ordering::Release);
 }
 
 #[tauri::command]
-fn get_recorder_status(state: State<'_, AppState>) -> RecorderStatusDto {
-    state.reader.recorder_status()
+fn get_log_import_progress(state: State<'_, AppState>) -> LogImportProgressDto {
+    LogImportProgressDto {
+        loading: state.offline_import.loading.load(Ordering::Acquire),
+        progress: state.offline_import.progress_milli.load(Ordering::Relaxed) as f32 / 1000.0,
+        file_name: state.offline_import.file_name.lock().unwrap().clone(),
+    }
 }
 
 #[tauri::command]
-async fn replay_load_file(
-    state: State<'_, AppState>,
-    path: String,
-) -> Result<ReplayStatusDto, String> {
-    let replay = Arc::clone(&state.replay);
-    run_blocking(move || replay.lock().unwrap().load_file(&path)).await
-}
-
-#[tauri::command]
-async fn replay_load_text(
-    state: State<'_, AppState>,
-    filename: String,
-    content: String,
-) -> Result<ReplayStatusDto, String> {
-    let replay = Arc::clone(&state.replay);
-    run_blocking(move || replay.lock().unwrap().load_text(&filename, &content)).await
-}
-
-#[tauri::command]
-fn replay_get_status(state: State<'_, AppState>) -> ReplayStatusDto {
-    state.replay.lock().unwrap().status()
-}
-
-#[tauri::command]
-fn replay_set_options(
-    state: State<'_, AppState>,
-    speed: f64,
-    loop_enabled: bool,
-    send_to_bus: bool,
-) -> ReplayStatusDto {
+fn get_offline_log_meta(state: State<'_, AppState>) -> Option<OfflineLogMetaDto> {
     state
-        .replay
-        .lock()
+        .offline_log
+        .read()
         .unwrap()
-        .set_options(speed, loop_enabled, send_to_bus)
+        .as_ref()
+        .map(OfflineLogStore::meta)
 }
 
 #[tauri::command]
-fn replay_start(state: State<'_, AppState>) -> Result<ReplayStatusDto, String> {
-    let store = Arc::clone(&state.store);
-    let dbc = Arc::clone(&state.dbc);
-    let plot = Arc::clone(&state.plot);
-    let proto = Arc::clone(&state.proto);
-    let session = Arc::clone(&state.session);
-    state.replay.lock().unwrap().start(store, dbc, plot, proto, move |frame| {
-        session.lock().unwrap().send_raw_frame(frame)
+fn close_offline_log(app: AppHandle, state: State<'_, AppState>) {
+    *state.offline_log.write().unwrap() = None;
+    let _ = app.emit("can-monitor:offline-log-changed", Option::<OfflineLogMetaDto>::None);
+}
+
+#[tauri::command]
+fn get_offline_trace_window(
+    state: State<'_, AppState>,
+    start: usize,
+    count: usize,
+    filter: Option<TraceFilter>,
+    sort: Option<OfflineSort>,
+) -> EnrichedTraceWindowDto {
+    let flt = filter.unwrap_or_default();
+    let srt = sort.unwrap_or_default();
+    let guard = state.offline_log.read().unwrap();
+    let Some(offline) = guard.as_ref() else {
+        return EnrichedTraceWindowDto {
+            total: 0,
+            total_unfiltered: 0,
+            start,
+            rows: Vec::new(),
+        };
+    };
+    let win = offline.query_window(start, count, &flt, srt);
+    let dbc = state.dbc.read().unwrap();
+    enrich_trace_window(win, &dbc)
+}
+
+#[tauri::command]
+fn get_offline_merge_rows(
+    state: State<'_, AppState>,
+    filter: Option<TraceFilter>,
+) -> EnrichedMergeSnapshotDto {
+    let flt = filter.unwrap_or_default();
+    let guard = state.offline_log.read().unwrap();
+    let Some(offline) = guard.as_ref() else {
+        return EnrichedMergeSnapshotDto {
+            total: 0,
+            current_epoch: 0,
+            rows: Vec::new(),
+        };
+    };
+    let snap = offline.query_merge(&flt);
+    let dbc = state.dbc.read().unwrap();
+    enrich_merge_snapshot(snap, &dbc)
+}
+
+#[tauri::command]
+fn search_offline_trace(
+    state: State<'_, AppState>,
+    query: String,
+    from_pos: usize,
+    forward: bool,
+    filter: Option<TraceFilter>,
+    sort: Option<OfflineSort>,
+) -> OfflineSearchResultDto {
+    let flt = filter.unwrap_or_default();
+    let srt = sort.unwrap_or_default();
+    let guard = state.offline_log.read().unwrap();
+    let Some(offline) = guard.as_ref() else {
+        return OfflineSearchResultDto {
+            found: false,
+            view_index: None,
+            seq: None,
+            ordinal: 0,
+            total_matches: 0,
+        };
+    };
+    offline.search_in_view(&query, from_pos, forward, &flt, srt)
+}
+
+#[tauri::command]
+async fn plot_offline_series(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    def: PlotSeriesDef,
+) -> Result<Vec<PlotSeriesDef>, String> {
+    let offline_arc = Arc::clone(&state.offline_log);
+    let plot_arc = Arc::clone(&state.plot);
+    let dbc_arc = Arc::clone(&state.dbc);
+    let defs = run_blocking(move || {
+        let offline_guard = offline_arc.read().unwrap();
+        let Some(offline) = offline_guard.as_ref() else {
+            return Err("未加载离线日志".into());
+        };
+        let dbc_guard = dbc_arc.read().unwrap();
+        let mut plot = plot_arc.write().unwrap();
+        plot.ingest_offline_series(def, offline, &dbc_guard)
     })
-}
-
-#[tauri::command]
-fn replay_pause(state: State<'_, AppState>) -> ReplayStatusDto {
-    state.replay.lock().unwrap().pause()
-}
-
-#[tauri::command]
-fn replay_stop(state: State<'_, AppState>) -> ReplayStatusDto {
-    state.replay.lock().unwrap().stop()
-}
-
-#[tauri::command]
-fn replay_seek(state: State<'_, AppState>, index: usize) -> ReplayStatusDto {
-    state.replay.lock().unwrap().seek(index)
-}
-
-#[tauri::command]
-fn replay_step(state: State<'_, AppState>) -> Result<ReplayStatusDto, String> {
-    let session = Arc::clone(&state.session);
-    state
-        .replay
-        .lock()
-        .unwrap()
-        .step_one(&state.store, &state.dbc, &state.plot, &state.proto, move |frame| {
-            session.lock().unwrap().send_raw_frame(frame)
-        })
+    .await?;
+    let _ = app.emit("can-monitor:plot-full-window", true);
+    Ok(defs)
 }
 
 // ---------- Phase 4: CAN0 <-> CAN1 Bridge Relay ----------
@@ -894,45 +1024,38 @@ async fn pick_and_load_eds(state: State<'_, AppState>) -> Result<Option<EdsPickR
 }
 
 #[tauri::command]
-async fn pick_and_load_replay(
-    state: State<'_, AppState>,
-) -> Result<Option<ReplayStatusDto>, String> {
-    let Some(path) = files::pick_open_file(
-        "选择 CAN/CAN-FD 日志文件",
-        "CAN 日志 (*.asc, *.csv, *.zlog)",
-        &["asc", "csv", "zlog", "txt"],
-    )
-    .await
-    else {
-        return Ok(None);
-    };
-    let replay = Arc::clone(&state.replay);
-    run_blocking(move || {
-        let path_str = path.to_string_lossy().into_owned();
-        let st = replay.lock().unwrap().load_file(&path_str)?;
-        Ok(Some(st))
-    })
-    .await
-}
-
-#[tauri::command]
 async fn export_trace_dialog(
     state: State<'_, AppState>,
     format: LogFormat,
     filter: Option<TraceFilter>,
     include_dbc: Option<bool>,
+    source: Option<String>,
 ) -> Result<Option<ExportTraceResult>, String> {
-    let frames = state.store.read().unwrap().collect_frames(filter.as_ref());
+    let from_offline = source.as_deref() == Some("offline");
+    let frames = if from_offline {
+        let guard = state.offline_log.read().unwrap();
+        let Some(offline) = guard.as_ref() else {
+            return Err("当前未加载离线日志文件".into());
+        };
+        offline.collect_frames(filter.as_ref())
+    } else {
+        state.store.read().unwrap().collect_frames(filter.as_ref())
+    };
     if frames.is_empty() {
         return Err("当前无可导出的报文（缓存为空或过滤条件无匹配）".into());
     }
 
     let ext = format.extension();
-    let default_name = format!("can_monitor_trace_{}.{ext}", unix_now_secs());
+    let default_name = format!(
+        "{}_{}.{ext}",
+        if from_offline { "can_monitor_offline" } else { "can_monitor_trace" },
+        unix_now_secs()
+    );
     let filter_label = match format {
         LogFormat::Asc => "Vector ASCII (*.asc)",
         LogFormat::Csv => "CSV 表格 (*.csv)",
         LogFormat::Zlog => "CAN Monitor 二进制日志 (*.zlog)",
+        LogFormat::Blf => return Err("暂不支持导出为 .blf 格式，请选择 .asc / .csv / .zlog".into()),
     };
     let Some(path) =
         files::pick_save_file("导出监控报文", &default_name, filter_label, &[ext]).await
@@ -983,25 +1106,6 @@ async fn export_trace_dialog(
         Ok(Some(res))
     })
     .await
-}
-
-#[tauri::command]
-async fn pick_record_save_path(format: LogFormat) -> Result<Option<String>, String> {
-    let ext = format.extension();
-    let default_name = format!("capture_{}.{ext}", unix_now_secs());
-    let filter_label = match format {
-        LogFormat::Asc => "Vector ASCII (*.asc)",
-        LogFormat::Csv => "CSV 表格 (*.csv)",
-        LogFormat::Zlog => "CAN Monitor 二进制日志 (*.zlog)",
-    };
-    let picked = files::pick_save_file("选择录制日志保存路径", &default_name, filter_label, &[ext]).await;
-    Ok(picked.map(|p| {
-        if p.extension().is_none() {
-            p.with_extension(ext).to_string_lossy().into_owned()
-        } else {
-            p.to_string_lossy().into_owned()
-        }
-    }))
 }
 
 #[tauri::command]
@@ -1127,18 +1231,16 @@ pub fn run() {
             clear_plot_data,
             get_plot_snapshot,
             export_plot_csv,
-            start_recording,
-            stop_recording,
-            get_recorder_status,
-            replay_load_file,
-            replay_load_text,
-            replay_get_status,
-            replay_set_options,
-            replay_start,
-            replay_pause,
-            replay_stop,
-            replay_seek,
-            replay_step,
+            import_log_dialog,
+            import_log_file,
+            cancel_log_import,
+            get_log_import_progress,
+            get_offline_log_meta,
+            close_offline_log,
+            get_offline_trace_window,
+            get_offline_merge_rows,
+            search_offline_trace,
+            plot_offline_series,
             get_relay_config,
             set_relay_config,
             uds_set_virtual_ecu,
@@ -1164,8 +1266,6 @@ pub fn run() {
             j1939_inject_demo,
             pick_and_load_dbc,
             pick_and_load_eds,
-            pick_and_load_replay,
-            pick_record_save_path,
             export_trace_dialog,
             save_plot_csv_dialog,
             save_png_dialog,
@@ -1243,6 +1343,19 @@ mod tests {
 
         let fmt: LogFormat = serde_json::from_str("\"zlog\"").unwrap();
         assert_eq!(fmt, LogFormat::Zlog);
+        let blf_fmt: LogFormat = serde_json::from_str("\"blf\"").unwrap();
+        assert_eq!(blf_fmt, LogFormat::Blf);
+
+        let sort: OfflineSort = serde_json::from_str(r#"{"col":"time","desc":true}"#).unwrap();
+        assert_eq!(sort.col, can_monitor_log::OfflineSortCol::Time);
+        assert!(sort.desc);
+
+        let flt: TraceFilter = serde_json::from_str(
+            r#"{"channel":null,"direction":null,"frameKind":"ErrorOnly","idQuery":"503@1","startSec":1.25,"endSec":9.5}"#,
+        )
+        .unwrap();
+        assert_eq!(flt.start_sec, Some(1.25));
+        assert_eq!(flt.end_sec, Some(9.5));
 
         let isotp_json = r##"{
             "channel": 0,

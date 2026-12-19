@@ -232,7 +232,8 @@ export type FrameKindFilter =
   | "CanFd"
   | "BrsOnly"
   | "ExtendedOnly"
-  | "RemoteOnly";
+  | "RemoteOnly"
+  | "ErrorOnly";
 
 export interface TraceFilter {
   channel: number | null;
@@ -241,6 +242,8 @@ export interface TraceFilter {
   idQuery: string | null;
   idExclude?: boolean;
   dataPattern?: string | null;
+  startSec?: number | null;
+  endSec?: number | null;
 }
 
 export interface MergeRowDto {
@@ -324,6 +327,9 @@ export interface TraceRowDto {
   isRemote: boolean;
   isFd: boolean;
   isBrs: boolean;
+  isError?: boolean;
+  isEsi?: boolean;
+  utcMs?: number | null;
   data: number[];
   decoded?: DecodedMessageDto | null;
 }
@@ -444,30 +450,51 @@ export interface PlotSnapshotDto {
   series: PlotSeriesDataDto[];
 }
 
-export type LogFormat = "asc" | "csv" | "zlog";
+export type LogFormat = "blf" | "asc" | "csv" | "zlog";
 
-export interface RecorderStatusDto {
-  active: boolean;
-  path: string | null;
-  format: LogFormat | null;
-  framesWritten: number;
-  droppedFrames: number;
-  bytesWritten: number;
-  lastError: string | null;
+export type ExportLogFormat = "asc" | "csv" | "zlog";
+
+export type OfflineSortCol =
+  | "index"
+  | "time"
+  | "channel"
+  | "dir"
+  | "id"
+  | "type"
+  | "dlc";
+
+export interface OfflineSort {
+  col: OfflineSortCol;
+  desc: boolean;
 }
 
-export interface ReplayStatusDto {
-  loaded: boolean;
-  path: string | null;
-  format: LogFormat | null;
+export interface OfflineLogMetaDto {
+  fileName: string;
+  filePath: string;
+  format: LogFormat;
   totalFrames: number;
-  currentIndex: number;
   durationSec: number;
-  playing: boolean;
-  speed: number;
-  loopEnabled: boolean;
-  sendToBus: boolean;
-  lastError: string | null;
+  hasUtc: boolean;
+  startUtc: string | null;
+  channels: number[];
+  fdFrames: number;
+  errFrames: number;
+  rxFrames: number;
+  txFrames: number;
+}
+
+export interface OfflineSearchResultDto {
+  found: boolean;
+  viewIndex: number | null;
+  seq: number | null;
+  ordinal: number;
+  totalMatches: number;
+}
+
+export interface LogImportProgressDto {
+  loading: boolean;
+  progress: number;
+  fileName: string | null;
 }
 
 // ---------- Phase 4: UDS, CANopen, SAE J1939 & Bridge Relay ----------

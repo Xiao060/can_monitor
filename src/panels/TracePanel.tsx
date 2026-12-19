@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Activity,
   ArrowDownToLine,
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Database,
   Download,
+  FileSpreadsheet,
   Filter,
+  FolderOpen,
   Highlighter,
   Layers,
   LineChart,
@@ -16,15 +22,20 @@ import {
   Play,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { canApi, isTauriRuntime } from "../api/canApi";
 import { useWorkbench } from "../context/WorkbenchContext";
 import type {
   DecodedMessageDto,
+  ExportLogFormat,
   FrameDirection,
   FrameKindFilter,
-  LogFormat,
   MergeRowDto,
+  OfflineLogMetaDto,
+  OfflineSearchResultDto,
+  OfflineSort,
+  OfflineSortCol,
   TraceFilter,
   TraceRowDto,
 } from "../types/can";
@@ -33,11 +44,42 @@ const BASE_ROW_HEIGHT = 26;
 const OVERSCAN = 15;
 const CHANGE_FLASH_MS = 700;
 
+const CHANNEL_BADGE_STYLES = [
+  "bg-sky-500/20 text-sky-800 dark:text-sky-300",
+  "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300",
+  "bg-violet-500/20 text-violet-800 dark:text-violet-300",
+  "bg-amber-500/20 text-amber-800 dark:text-amber-300",
+  "bg-pink-500/20 text-pink-800 dark:text-pink-300",
+  "bg-cyan-500/20 text-cyan-800 dark:text-cyan-300",
+  "bg-indigo-500/20 text-indigo-800 dark:text-indigo-300",
+  "bg-lime-500/20 text-lime-800 dark:text-lime-300",
+];
+
+function channelBadgeClass(ch: number): string {
+  return CHANNEL_BADGE_STYLES[ch % CHANNEL_BADGE_STYLES.length];
+}
+
 function formatTimestamp(tsUs: number): string {
   const sec = Math.floor(tsUs / 1_000_000);
   const ms = Math.floor((tsUs % 1_000_000) / 1_000);
   const us = tsUs % 1_000;
   return `${String(sec).padStart(4, "0")}.${String(ms).padStart(3, "0")}.${String(us).padStart(3, "0")}`;
+}
+
+function formatUtcShort(utcMs: number): string {
+  const d = new Date(utcMs);
+  if (Number.isNaN(d.getTime())) return "-";
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  const ss = String(d.getUTCSeconds()).padStart(2, "0");
+  const ms = String(d.getUTCMilliseconds()).padStart(3, "0");
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
+
+function formatUtcFull(utcMs: number): string {
+  const d = new Date(utcMs);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toISOString().replace("T", " ").replace("Z", " UTC");
 }
 
 function formatDelta(deltaUs: number): string {
@@ -66,6 +108,23 @@ function formatId(id: number, isExtended: boolean): string {
     : `0x${id.toString(16).toUpperCase().padStart(3, "0")}`;
 }
 
+function parseOptionalSec(raw: string): number | null {
+  const s = raw.trim().replace(/[sS]$/, "").trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isSupportedLogPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return (
+    lower.endsWith(".blf") ||
+    lower.endsWith(".asc") ||
+    lower.endsWith(".csv") ||
+    lower.endsWith(".zlog")
+  );
+}
+
 export function TracePanel() {
   const {
     status,
@@ -84,6 +143,17 @@ export function TracePanel() {
 
   const rowHeight = Math.round(BASE_ROW_HEIGHT * fontScale);
 
+  // Dual source mode: live hardware capture vs imported offline log (BLF / ASC / CSV / ZLOG)
+  const [offlineMeta, setOfflineMeta] = useState<OfflineLogMetaDto | null>(null);
+  const [sourceMode, setSourceMode] = useState<"live" | "offline">("live");
+  const isOffline = sourceMode === "offline" && offlineMeta !== null;
+
+  // Offline import progress & drag-and-drop state
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState(0);
+  const [importFileName, setImportFileName] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+
   const [viewMode, setViewMode] = useState<"trace" | "merge">("trace");
   const [showDbc, setShowDbc] = useState(true);
   const [expandedMergeKeys, setExpandedMergeKeys] = useState<Set<string>>(() => new Set());
@@ -93,8 +163,15 @@ export function TracePanel() {
   const [idQuery, setIdQuery] = useState("");
   const [idExclude, setIdExclude] = useState(false);
   const [dataPattern, setDataPattern] = useState("");
+  const [startSecInput, setStartSecInput] = useState("");
+  const [endSecInput, setEndSecInput] = useState("");
   const [highlightQuery, setHighlightQuery] = useState("");
-  const [tsMode, setTsMode] = useState<"rel" | "delta">("rel");
+  const [tsMode, setTsMode] = useState<"rel" | "delta" | "utc">("rel");
+
+  // Offline sorting & full-log search state
+  const [offlineSort, setOfflineSort] = useState<OfflineSort>({ col: "index", desc: false });
+  const [offlineSearch, setOfflineSearch] = useState<OfflineSearchResultDto | null>(null);
+  const [lastSearchViewIdx, setLastSearchViewIdx] = useState<number | null>(null);
 
   // Trace mode state
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
@@ -121,17 +198,167 @@ export function TracePanel() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inflightRef = useRef(false);
 
+  const startSec = useMemo(
+    () => (isOffline ? parseOptionalSec(startSecInput) : null),
+    [isOffline, startSecInput]
+  );
+  const endSec = useMemo(
+    () => (isOffline ? parseOptionalSec(endSecInput) : null),
+    [isOffline, endSecInput]
+  );
+
   const filter = useMemo<TraceFilter>(
     () => ({
       channel: chFilter,
       direction: dirFilter,
-      frameKind: kindFilter,
+      frameKind: !isOffline && kindFilter === "ErrorOnly" ? "All" : kindFilter,
       idQuery: idQuery.trim() ? idQuery.trim() : null,
       idExclude,
       dataPattern: dataPattern.trim() ? dataPattern.trim() : null,
+      startSec,
+      endSec,
     }),
-    [chFilter, dirFilter, kindFilter, idQuery, idExclude, dataPattern]
+    [chFilter, dirFilter, kindFilter, idQuery, idExclude, dataPattern, startSec, endSec, isOffline]
   );
+
+  // Sync offline log metadata on mount & across detached windows
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    canApi
+      .getOfflineLogMeta()
+      .then((meta) => {
+        if (meta) {
+          setOfflineMeta(meta);
+        }
+      })
+      .catch(() => {});
+
+    let unlisten: (() => void) | null = null;
+    listen<OfflineLogMetaDto | null>("can-monitor:offline-log-changed", (ev) => {
+      const next = ev.payload ?? null;
+      setOfflineMeta(next);
+      if (next) {
+        setSourceMode("offline");
+        setOfflineSort({ col: "index", desc: false });
+        setOfflineSearch(null);
+        setLastSearchViewIdx(null);
+        setSelectedSeq(null);
+        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      } else {
+        setSourceMode("live");
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  // Poll import progress bar while parsing large BLF files
+  useEffect(() => {
+    if (!isTauriRuntime() || !importing) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const p = await canApi.getLogImportProgress();
+        setImportProgress(p.progress);
+        if (p.fileName) setImportFileName(p.fileName);
+      } catch {
+        // Ignore transient errors
+      }
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [importing]);
+
+  const runImport = useCallback(
+    async (loader: () => Promise<OfflineLogMetaDto | null>) => {
+      if (!isTauriRuntime() || importing) return;
+      setImporting(true);
+      setImportProgress(0);
+      setErrorMsg(null);
+      try {
+        const meta = await loader();
+        if (meta) {
+          setOfflineMeta(meta);
+          setSourceMode("offline");
+          setOfflineSort({ col: "index", desc: false });
+          setOfflineSearch(null);
+          setLastSearchViewIdx(null);
+          setSelectedSeq(null);
+          setChFilter(null);
+          setStartSecInput("");
+          setEndSecInput("");
+          if (!meta.hasUtc && tsMode === "utc") {
+            setTsMode("rel");
+          }
+          if (scrollRef.current) scrollRef.current.scrollTop = 0;
+        }
+      } catch (e) {
+        const msg = String(e);
+        if (!msg.includes("已取消")) {
+          setErrorMsg(msg);
+        }
+      } finally {
+        setImporting(false);
+        setImportProgress(0);
+        setImportFileName(null);
+      }
+    },
+    [importing, setErrorMsg, tsMode]
+  );
+
+  const handleImportDialog = useCallback(() => {
+    runImport(() => canApi.importLogDialog());
+  }, [runImport]);
+
+  const handleImportPath = useCallback(
+    (path: string) => {
+      runImport(() => canApi.importLogFile(path));
+    },
+    [runImport]
+  );
+
+  const handleCloseOfflineLog = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      await canApi.closeOfflineLog();
+      setOfflineMeta(null);
+      setSourceMode("live");
+      setOfflineSearch(null);
+      setLastSearchViewIdx(null);
+      if (tsMode === "utc") setTsMode("rel");
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, [setErrorMsg, tsMode]);
+
+  // Native OS file drag-and-drop support (.blf / .asc / .csv / .zlog)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    getCurrentWebviewWindow()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "over" || payload.type === "enter") {
+          setIsDragOver(true);
+        } else if (payload.type === "leave") {
+          setIsDragOver(false);
+        } else if (payload.type === "drop") {
+          setIsDragOver(false);
+          const match = payload.paths.find(isSupportedLogPath);
+          if (match) {
+            handleImportPath(match);
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [handleImportPath]);
 
   const virtualizer = useVirtualizer({
     count: viewMode === "trace" ? totalRows : 0,
@@ -160,10 +387,15 @@ export function TracePanel() {
     dirFilter !== null ||
     kindFilter !== "All" ||
     idQuery.trim().length > 0 ||
-    dataPattern.trim().length > 0;
-  const storedTotal = Math.max(totalUnfiltered, status?.totalStored ?? 0);
+    dataPattern.trim().length > 0 ||
+    startSec !== null ||
+    endSec !== null;
 
-  const handleExportTrace = async (fmt: LogFormat) => {
+  const storedTotal = isOffline
+    ? offlineMeta.totalFrames
+    : Math.max(totalUnfiltered, status?.totalStored ?? 0);
+
+  const handleExportTrace = async (fmt: ExportLogFormat) => {
     if (!isTauriRuntime() || exporting) return;
     setExporting(true);
     setExportOpen(false);
@@ -172,6 +404,7 @@ export function TracePanel() {
         fmt,
         exportFilteredOnly && hasActiveFilter ? filter : null,
         exportIncludeDbc && dbcs.length > 0,
+        isOffline ? "offline" : "live"
       );
       if (res) {
         setExportNotice(`已导出 ${res.framesWritten.toLocaleString()} 帧 (.${res.format})`);
@@ -208,8 +441,19 @@ export function TracePanel() {
       signalName: sigName,
       unit,
       channel,
+      offline: isOffline,
     });
     focusPanel("plot");
+  };
+
+  const toggleOfflineSort = (col: OfflineSortCol) => {
+    if (!isOffline) return;
+    setOfflineSort((prev) =>
+      prev.col === col ? { col, desc: !prev.desc } : { col, desc: false }
+    );
+    setOfflineSearch(null);
+    setLastSearchViewIdx(null);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
   };
 
   const virtualItems = virtualizer.getVirtualItems();
@@ -221,7 +465,24 @@ export function TracePanel() {
       if (!isTauriRuntime() || inflightRef.current) return;
       inflightRef.current = true;
       try {
-        if (viewMode === "merge") {
+        if (isOffline) {
+          if (viewMode === "merge") {
+            const snap = await canApi.getOfflineMergeRows(filter);
+            setMergeRows(snap.rows);
+          } else {
+            const count = Math.min(visibleCount, 250);
+            const win = await canApi.getOfflineTraceWindow(
+              visibleStart,
+              count,
+              filter,
+              offlineSort
+            );
+            setTotalRows(win.total);
+            setTotalUnfiltered(win.totalUnfiltered);
+            setWindowStart(win.start);
+            setRows(win.rows);
+          }
+        } else if (viewMode === "merge") {
           const snap = await canApi.getMergeRows(filter);
           const now = Date.now();
           for (const r of snap.rows) {
@@ -263,11 +524,25 @@ export function TracePanel() {
         inflightRef.current = false;
       }
     },
-    [filter, status?.totalStored, totalRows, viewMode, visibleCount, visibleStart]
+    [
+      filter,
+      isOffline,
+      offlineSort,
+      status?.totalStored,
+      totalRows,
+      viewMode,
+      visibleCount,
+      visibleStart,
+    ]
   );
 
+  // Live mode polls smoothly; offline mode is event-driven (0% idle CPU)
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    if (isOffline) {
+      fetchViewport(false);
+      return;
+    }
     fetchViewport(viewMode === "trace" && autoScroll && !paused);
     if (paused) return;
     const ms = status?.running ? 40 : 350;
@@ -275,21 +550,28 @@ export function TracePanel() {
       fetchViewport(viewMode === "trace" && autoScroll);
     }, ms);
     return () => window.clearInterval(timer);
-  }, [autoScroll, fetchViewport, paused, status?.running, viewMode]);
+  }, [autoScroll, fetchViewport, isOffline, paused, status?.running, viewMode]);
 
+  // Refetch immediately when viewport / filter / sort / DBC / offline log changes
   useEffect(() => {
     fetchViewport(false);
-  }, [visibleStart, filter, viewMode, fetchViewport]);
+  }, [visibleStart, filter, offlineSort, viewMode, offlineMeta, dbcs.length, fetchViewport]);
+
+  // Reset offline search state when filter or query changes
+  useEffect(() => {
+    setOfflineSearch(null);
+    setLastSearchViewIdx(null);
+  }, [highlightQuery, filter, offlineSort, isOffline]);
 
   useEffect(() => {
-    if (viewMode === "trace" && autoScroll && !paused && totalRows > 0) {
+    if (!isOffline && viewMode === "trace" && autoScroll && !paused && totalRows > 0) {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     }
-  }, [autoScroll, paused, totalRows, viewMode]);
+  }, [autoScroll, isOffline, paused, totalRows, viewMode]);
 
   const handleUserWheel = () => {
-    if (viewMode !== "trace") return;
+    if (isOffline || viewMode !== "trace") return;
     const el = scrollRef.current;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight * 3;
@@ -303,11 +585,39 @@ export function TracePanel() {
     if (!normalizedHighlight) return false;
     const idStr = formatId(id, isExtended).toUpperCase();
     if (idStr.includes(normalizedHighlight)) return true;
-    return formatHexGrouped(data).includes(normalizedHighlight);
+    return formatHexGrouped(data).replace(/\s+/g, "").includes(normalizedHighlight.replace(/\s+/g, ""));
   };
 
-  const jumpHighlight = (dir: -1 | 1) => {
+  const jumpHighlight = async (dir: -1 | 1) => {
     if (!normalizedHighlight) return;
+    if (viewMode === "trace" && isOffline) {
+      if (totalRows === 0) return;
+      const fromPos =
+        lastSearchViewIdx === null
+          ? dir > 0
+            ? 0
+            : totalRows - 1
+          : (lastSearchViewIdx + dir + totalRows) % totalRows;
+      try {
+        const res = await canApi.searchOfflineTrace(
+          highlightQuery.trim(),
+          fromPos,
+          dir > 0,
+          filter,
+          offlineSort
+        );
+        setOfflineSearch(res);
+        if (res.found && res.viewIndex !== null) {
+          setLastSearchViewIdx(res.viewIndex);
+          if (res.seq !== null) setSelectedSeq(res.seq);
+          virtualizer.scrollToIndex(res.viewIndex, { align: "center" });
+        }
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+      return;
+    }
+
     if (viewMode === "trace") {
       const matched = rows.filter((r) => isHighlighted(r.id, r.isExtended, r.data));
       if (matched.length === 0) return;
@@ -338,6 +648,14 @@ export function TracePanel() {
     }
   };
 
+  const cycleTsMode = () => {
+    setTsMode((m) => {
+      if (m === "rel") return "delta";
+      if (m === "delta" && isOffline && offlineMeta?.hasUtc) return "utc";
+      return "rel";
+    });
+  };
+
   const selectedTraceRow = useMemo(
     () => rows.find((r) => r.seq === selectedSeq) ?? null,
     [rows, selectedSeq]
@@ -347,8 +665,162 @@ export function TracePanel() {
     [mergeRows, selectedMergeKey]
   );
 
+  const channelOptions = useMemo(() => {
+    if (isOffline && offlineMeta) {
+      return offlineMeta.channels;
+    }
+    return Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => ch);
+  }, [isOffline, offlineMeta, status?.channelCount]);
+
+  const renderSortableHeader = (label: string, col: OfflineSortCol, extraCls = "") => {
+    if (!isOffline) {
+      return <span className={extraCls}>{label}</span>;
+    }
+    const active = offlineSort.col === col;
+    return (
+      <button
+        type="button"
+        onClick={() => toggleOfflineSort(col)}
+        className={`inline-flex items-center gap-0.5 text-left hover:text-sky-600 dark:hover:text-sky-300 ${
+          active ? "text-sky-700 dark:text-sky-300" : ""
+        } ${extraCls}`}
+        title={`点击按「${label}」排序`}
+      >
+        <span>{label}</span>
+        {active ? (
+          offlineSort.desc ? (
+            <ChevronDown className="h-3 w-3 shrink-0" />
+          ) : (
+            <ChevronUp className="h-3 w-3 shrink-0" />
+          )
+        ) : (
+          <ArrowUpDown className="h-2.5 w-2.5 shrink-0 opacity-40" />
+        )}
+      </button>
+    );
+  };
+
   return (
-    <div className="flex h-full flex-col bg-white text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
+    <div className="relative flex h-full flex-col bg-white text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
+      {/* Drag-and-drop overlay */}
+      {isDragOver && (
+        <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center border-2 border-dashed border-sky-500 bg-sky-500/15 backdrop-blur-[1px]">
+          <div className="rounded-lg border border-sky-500/50 bg-white/95 px-6 py-4 text-center shadow-xl dark:bg-[#1b2230]/95">
+            <FolderOpen className="mx-auto mb-1.5 h-7 w-7 text-sky-500" />
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">
+              松开即可在监控视图中打开日志
+            </div>
+            <div className="mt-0.5 text-[0.75rem] text-slate-600 dark:text-slate-300">
+              支持 Vector .blf / .asc / .csv / .zlog（百万帧级高速解析）
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import progress bar */}
+      {importing && (
+        <div className="flex items-center gap-2.5 border-b border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-[0.75rem] text-sky-900 dark:text-sky-200">
+          <span className="font-medium">
+            正在解析日志 {importFileName ? `(${importFileName})` : "..."}
+          </span>
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-300 dark:bg-slate-700">
+            <div
+              className="h-full bg-sky-500 transition-all duration-100"
+              style={{ width: `${Math.max(4, Math.round(importProgress * 100))}%` }}
+            />
+          </div>
+          <span className="w-10 text-right font-mono-code font-semibold">
+            {Math.round(importProgress * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => canApi.cancelLogImport()}
+            className="rounded border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[0.7rem] font-medium text-rose-700 hover:bg-rose-500/25 dark:text-rose-300"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
+      {/* Offline Log Mode Banner (persists whenever a log file is loaded so user can toggle Live <-> Offline freely) */}
+      {offlineMeta && (
+        <div
+          className={`flex flex-wrap items-center gap-2 border-b px-2.5 py-1 text-[0.75rem] ${
+            isOffline
+              ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-950 dark:text-indigo-100"
+              : "border-slate-300 bg-slate-100/80 text-slate-700 dark:border-slate-700 dark:bg-[#182030] dark:text-slate-300"
+          }`}
+        >
+          {/* Live / Offline source toggle */}
+          <div className="flex overflow-hidden rounded border border-indigo-400/50 dark:border-indigo-500/40">
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode("live");
+                if (tsMode === "utc") setTsMode("rel");
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[0.72rem] font-medium ${
+                !isOffline
+                  ? "bg-emerald-600 text-white"
+                  : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#1b2230] dark:text-slate-300 dark:hover:bg-slate-700"
+              }`}
+            >
+              <Activity className="h-3 w-3" />
+              实时监控
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourceMode("offline")}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[0.72rem] font-medium ${
+                isOffline
+                  ? "bg-indigo-600 text-white"
+                  : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#1b2230] dark:text-slate-300 dark:hover:bg-slate-700"
+              }`}
+            >
+              <FileSpreadsheet className="h-3 w-3" />
+              离线日志
+            </button>
+          </div>
+
+          <span
+            className="max-w-[260px] truncate font-mono-code font-semibold"
+            title={offlineMeta.filePath}
+          >
+            {offlineMeta.fileName}
+          </span>
+          <span className="rounded bg-indigo-500/20 px-1.5 py-0 font-mono-code text-[0.6875rem] font-bold uppercase text-indigo-800 dark:text-indigo-200">
+            {offlineMeta.format}
+          </span>
+          <span className="font-mono-code">
+            <strong>{offlineMeta.totalFrames.toLocaleString()}</strong> 帧 ·{" "}
+            <strong>{offlineMeta.durationSec.toFixed(2)}s</strong>
+          </span>
+          <span className="text-[0.72rem] text-slate-600 dark:text-slate-300">
+            通道: {offlineMeta.channels.map((c) => `CAN${c}`).join(", ") || "-"}
+          </span>
+          {offlineMeta.startUtc && (
+            <span className="hidden font-mono-code text-[0.72rem] text-slate-600 xl:inline dark:text-slate-300">
+              UTC {offlineMeta.startUtc}
+            </span>
+          )}
+          {offlineMeta.errFrames > 0 && (
+            <span className="rounded bg-rose-500/20 px-1.5 py-0 font-mono-code text-[0.6875rem] font-semibold text-rose-700 dark:text-rose-300">
+              ERR {offlineMeta.errFrames.toLocaleString()}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={handleCloseOfflineLog}
+            className="ml-auto inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.72rem] text-slate-700 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-200 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+            title="卸载离线日志并释放内存"
+          >
+            <X className="h-3 w-3" />
+            关闭日志
+          </button>
+        </div>
+      )}
+
       {/* Row 1: Mode Switch + Primary Filters + Actions */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-300 bg-slate-100 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#1b2230]">
         {/* Trace / Merge Toggle */}
@@ -386,7 +858,7 @@ export function TracePanel() {
           className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
         >
           <option value="all">全部通道</option>
-          {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+          {channelOptions.map((ch) => (
             <option key={ch} value={String(ch)}>
               CAN{ch}
             </option>
@@ -416,16 +888,17 @@ export function TracePanel() {
           <option value="BrsOnly">仅 BRS</option>
           <option value="ExtendedOnly">仅扩展帧</option>
           <option value="RemoteOnly">仅远程帧</option>
+          {isOffline && <option value="ErrorOnly">仅错误帧</option>}
         </select>
 
         <div className="relative flex items-center">
           <Search className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500 dark:text-slate-300" />
           <input
             type="text"
-            placeholder="ID / 区间 (100-1FF, 321)"
+            placeholder={isOffline ? "ID / 区间 / @通道 (503@1)" : "ID / 区间 (100-1FF, 321)"}
             value={idQuery}
             onChange={(e) => setIdQuery(e.target.value)}
-            className="w-40 rounded border border-slate-300 bg-white py-0.5 pr-2 pl-6 font-mono-code text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-sky-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+            className="w-44 rounded border border-slate-300 bg-white py-0.5 pr-2 pl-6 font-mono-code text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-sky-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
           />
         </div>
 
@@ -444,18 +917,41 @@ export function TracePanel() {
 
         <input
           type="text"
-          placeholder="载荷匹配 (如 55 ?? AA)"
+          placeholder="载荷匹配 (55 ?? AA / 3E80)"
           value={dataPattern}
           onChange={(e) => setDataPattern(e.target.value)}
-          className="w-36 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono-code text-xs uppercase text-slate-900 placeholder:text-slate-400 outline-none focus:border-sky-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+          className="w-40 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono-code text-xs uppercase text-slate-900 placeholder:text-slate-400 outline-none focus:border-sky-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
         />
+
+        {/* Offline relative time range filter */}
+        {isOffline && viewMode === "trace" && (
+          <div className="flex items-center gap-1 font-mono-code text-[0.72rem]">
+            <input
+              type="text"
+              placeholder="From(s)"
+              value={startSecInput}
+              onChange={(e) => setStartSecInput(e.target.value)}
+              className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-indigo-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+              title="相对起始时间（秒，闭区间）"
+            />
+            <span className="text-slate-400">~</span>
+            <input
+              type="text"
+              placeholder="To(s)"
+              value={endSecInput}
+              onChange={(e) => setEndSecInput(e.target.value)}
+              className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-indigo-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+              title="相对结束时间（秒，闭区间）"
+            />
+          </div>
+        )}
 
         <div className="relative flex items-center gap-0.5">
           <div className="relative flex items-center">
             <Highlighter className="pointer-events-none absolute left-2 h-3 w-3 text-amber-500" />
             <input
               type="text"
-              placeholder="高亮关键字"
+              placeholder={isOffline ? "全文查找 / 高亮" : "高亮关键字"}
               value={highlightQuery}
               onChange={(e) => setHighlightQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -470,7 +966,7 @@ export function TracePanel() {
                 type="button"
                 onClick={() => jumpHighlight(-1)}
                 className="rounded border border-slate-300 bg-white p-0.5 text-slate-700 hover:bg-amber-500/20 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-200"
-                title="上一个高亮匹配 (Shift+Enter)"
+                title="上一个匹配 (Shift+Enter)"
               >
                 <ChevronUp className="h-3.5 w-3.5" />
               </button>
@@ -478,10 +974,17 @@ export function TracePanel() {
                 type="button"
                 onClick={() => jumpHighlight(1)}
                 className="rounded border border-slate-300 bg-white p-0.5 text-slate-700 hover:bg-amber-500/20 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-200"
-                title="下一个高亮匹配 (Enter)"
+                title="下一个匹配 (Enter)"
               >
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
+              {isOffline && offlineSearch && (
+                <span className="ml-0.5 font-mono-code text-[0.7rem] text-amber-700 dark:text-amber-300">
+                  {offlineSearch.found
+                    ? `${offlineSearch.ordinal}/${offlineSearch.totalMatches}`
+                    : "0 匹配"}
+                </span>
+              )}
             </>
           )}
         </div>
@@ -516,10 +1019,11 @@ export function TracePanel() {
           {viewMode === "trace" && (
             <button
               type="button"
-              onClick={() => setTsMode((m) => (m === "rel" ? "delta" : "rel"))}
+              onClick={cycleTsMode}
               className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+              title="切换时间列显示模式"
             >
-              {tsMode === "rel" ? "相对时间" : "增量 Δt"}
+              {tsMode === "rel" ? "相对时间" : tsMode === "delta" ? "增量 Δt" : "UTC 时间"}
             </button>
           )}
 
@@ -529,7 +1033,7 @@ export function TracePanel() {
               : `${mergeRows.length} 组`}
           </span>
 
-          {viewMode === "trace" && (
+          {!isOffline && viewMode === "trace" && (
             <button
               type="button"
               onClick={() => setAutoScroll((v) => !v)}
@@ -544,18 +1048,20 @@ export function TracePanel() {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setPaused((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
-              paused
-                ? "bg-amber-600 text-white"
-                : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
-            }`}
-          >
-            {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
-            {paused ? "继续" : "暂停"}
-          </button>
+          {!isOffline && (
+            <button
+              type="button"
+              onClick={() => setPaused((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
+                paused
+                  ? "bg-amber-600 text-white"
+                  : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+              }`}
+            >
+              {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+              {paused ? "继续" : "暂停"}
+            </button>
+          )}
 
           {exportNotice && (
             <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[0.72rem] font-medium text-emerald-700 dark:text-emerald-300">
@@ -563,22 +1069,37 @@ export function TracePanel() {
             </span>
           )}
 
+          <button
+            type="button"
+            disabled={importing}
+            onClick={handleImportDialog}
+            className="inline-flex items-center gap-1 rounded border border-indigo-500/50 bg-indigo-500/10 px-2 py-0.5 text-[0.75rem] font-medium text-indigo-800 hover:bg-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-indigo-300"
+            title="导入 .blf / .asc / .csv / .zlog 日志文件直接查看（也可直接拖拽文件到窗口）"
+          >
+            <FolderOpen className="h-3 w-3" />
+            {importing ? "导入中..." : "导入日志"}
+          </button>
+
           <div ref={exportMenuRef} className="relative">
             <button
               type="button"
               disabled={exporting || storedTotal === 0}
               onClick={() => setExportOpen((v) => !v)}
               className="inline-flex items-center gap-1 rounded border border-emerald-500/50 bg-emerald-500/10 px-2 py-0.5 text-[0.75rem] font-medium text-emerald-800 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
-              title="将当前已抓取的监控报文导出为 .asc / .csv / .zlog"
+              title={
+                isOffline
+                  ? "将当前离线日志（全量或过滤结果）导出为 .asc / .csv / .zlog"
+                  : "将当前已抓取的监控报文导出为 .asc / .csv / .zlog"
+              }
             >
               <Download className="h-3 w-3" />
               {exporting ? "导出中..." : "导出"}
             </button>
             {exportOpen && (
-              <div className="absolute right-0 top-full z-40 mt-1 w-56 rounded-md border border-slate-300 bg-white p-2 text-xs shadow-lg dark:border-slate-600 dark:bg-[#1b2230]">
+              <div className="absolute right-0 top-full z-40 mt-1 w-60 rounded-md border border-slate-300 bg-white p-2 text-xs shadow-lg dark:border-slate-600 dark:bg-[#1b2230]">
                 <div className="mb-1.5 border-b border-slate-200 pb-1.5 dark:border-slate-700">
                   <div className="mb-1 text-[0.72rem] font-semibold text-slate-600 dark:text-slate-300">
-                    导出当前监控缓存
+                    {isOffline ? "导出当前离线日志" : "导出当前监控缓存"}
                   </div>
                   {hasActiveFilter && (
                     <label className="flex cursor-pointer items-center gap-1.5 py-0.5 text-[0.75rem] text-slate-700 dark:text-slate-200">
@@ -641,35 +1162,44 @@ export function TracePanel() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              clearTrace();
-              setTotalRows(0);
-              setTotalUnfiltered(0);
-              setRows([]);
-              setMergeRows([]);
-              prevEpochsRef.current.clear();
-              flashTimesRef.current.clear();
-            }}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
-          >
-            <Trash2 className="h-3 w-3" />
-            清空
-          </button>
+          {!isOffline && (
+            <button
+              type="button"
+              onClick={() => {
+                clearTrace();
+                setTotalRows(0);
+                setTotalUnfiltered(0);
+                setRows([]);
+                setMergeRows([]);
+                prevEpochsRef.current.clear();
+                flashTimesRef.current.clear();
+              }}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] text-slate-800 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+            >
+              <Trash2 className="h-3 w-3" />
+              清空
+            </button>
+          )}
         </div>
       </div>
 
       {/* Table Header */}
       {viewMode === "trace" ? (
-        <div className="grid grid-cols-[4.5rem_7.25rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
-          <span>序号</span>
-          <span>{tsMode === "rel" ? "时间戳 (s.ms.us)" : "增量 Δt"}</span>
-          <span>通道</span>
-          <span>方向</span>
-          <span>帧 ID (Hex)</span>
-          <span>属性</span>
-          <span className="pr-2 text-right">长度</span>
+        <div className="grid grid-cols-[4.75rem_7.5rem_3.75rem_2.8rem_6.5rem_8.5rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
+          {renderSortableHeader("序号", "index")}
+          {renderSortableHeader(
+            tsMode === "rel"
+              ? "时间戳 (s.ms.us)"
+              : tsMode === "delta"
+                ? "增量 Δt"
+                : "UTC 时间",
+            "time"
+          )}
+          {renderSortableHeader("通道", "channel")}
+          {renderSortableHeader("方向", "dir")}
+          {renderSortableHeader("帧 ID (Hex)", "id")}
+          {renderSortableHeader("属性", "type")}
+          {renderSortableHeader("长度", "dlc", "justify-end pr-2")}
           <span>数据 (Hex · 8B 分组)</span>
           <span>{showDbc && dbcs.length > 0 ? "DBC 解码 / ASCII" : "ASCII"}</span>
         </div>
@@ -696,9 +1226,11 @@ export function TracePanel() {
       >
         {(viewMode === "trace" ? totalRows : mergeRows.length) === 0 ? (
           <div className="flex h-full items-center justify-center text-slate-600 dark:text-slate-300">
-            {status?.running
-              ? "等待符合过滤条件的总线报文..."
-              : "请在左侧连接设备并启动通道，或在“录制与回放”中离线导入日志"}
+            {isOffline
+              ? "当前过滤条件下无匹配报文"
+              : status?.running
+                ? "等待符合过滤条件的总线报文..."
+                : "请在左侧连接设备并启动通道，或点击「导入日志」/ 拖拽 .blf .asc .csv .zlog 文件查看"}
           </div>
         ) : viewMode === "trace" ? (
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
@@ -737,58 +1269,76 @@ export function TracePanel() {
                     height: `${rowHeight}px`,
                     transform: `translateY(${vItem.start}px)`,
                   }}
-                  className={`grid cursor-pointer grid-cols-[4.5rem_7.25rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
+                  className={`grid cursor-pointer grid-cols-[4.75rem_7.5rem_3.75rem_2.8rem_6.5rem_8.5rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
                     isSelected
                       ? "bg-sky-500/25"
-                      : hl
-                        ? "bg-amber-400/20 dark:bg-amber-500/20"
-                        : vItem.index % 2 === 0
-                          ? "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70"
-                          : "bg-slate-50 hover:bg-slate-100 dark:bg-[#19202d] dark:hover:bg-slate-800/70"
+                      : row.isError
+                        ? "bg-rose-500/12 hover:bg-rose-500/20"
+                        : hl
+                          ? "bg-amber-400/20 dark:bg-amber-500/20"
+                          : vItem.index % 2 === 0
+                            ? "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                            : "bg-slate-50 hover:bg-slate-100 dark:bg-[#19202d] dark:hover:bg-slate-800/70"
                   }`}
                 >
                   <span className="text-slate-600 dark:text-slate-300">{row.seq}</span>
-                  <span className="text-slate-700 dark:text-slate-200">
-                    {tsMode === "rel"
-                      ? formatTimestamp(row.timestampUs)
-                      : formatDelta(row.deltaUs)}
+                  <span
+                    className="text-slate-700 dark:text-slate-200"
+                    title={row.utcMs != null ? formatUtcFull(row.utcMs) : undefined}
+                  >
+                    {tsMode === "utc" && row.utcMs != null
+                      ? formatUtcShort(row.utcMs)
+                      : tsMode === "delta"
+                        ? formatDelta(row.deltaUs)
+                        : formatTimestamp(row.timestampUs)}
                   </span>
                   <span>
                     <span
-                      className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${
-                        row.channel === 0
-                          ? "bg-sky-500/20 text-sky-800 dark:text-sky-300"
-                          : "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
-                      }`}
+                      className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${channelBadgeClass(
+                        row.channel
+                      )}`}
                     >
                       CAN{row.channel}
                     </span>
                   </span>
                   <span
                     className={`font-semibold ${
-                      row.direction === "Tx"
-                        ? "text-amber-700 dark:text-amber-300"
-                        : "text-sky-700 dark:text-sky-300"
+                      row.isError
+                        ? "text-rose-600 dark:text-rose-400"
+                        : row.direction === "Tx"
+                          ? "text-amber-700 dark:text-amber-300"
+                          : "text-sky-700 dark:text-sky-300"
                     }`}
                   >
-                    {row.direction.toUpperCase()}
+                    {row.isError ? "ERR" : row.direction.toUpperCase()}
                   </span>
                   <span className="font-semibold text-slate-950 dark:text-white">
                     {formatId(row.id, row.isExtended)}
                   </span>
                   <span className="flex items-center gap-1 text-[0.6875rem]">
-                    <span
-                      className={`rounded px-1 font-medium ${
-                        row.isFd
-                          ? "bg-violet-500/25 text-violet-800 dark:text-violet-200"
-                          : "bg-slate-500/20 text-slate-700 dark:text-slate-200"
-                      }`}
-                    >
-                      {row.isFd ? "FD" : "CAN"}
-                    </span>
+                    {row.isError ? (
+                      <span className="rounded bg-rose-600/25 px-1 font-semibold text-rose-800 dark:text-rose-200">
+                        ERR
+                      </span>
+                    ) : (
+                      <span
+                        className={`rounded px-1 font-medium ${
+                          row.isFd
+                            ? "bg-violet-500/25 text-violet-800 dark:text-violet-200"
+                            : "bg-slate-500/20 text-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        {row.isFd ? "FD" : "CAN"}
+                      </span>
+                    )}
                     {row.isBrs && (
                       <span className="rounded bg-amber-500/25 px-1 font-medium text-amber-800 dark:text-amber-200">
                         BRS
+                      </span>
+                    )}
+                    {row.isEsi && (
+                      <span className="rounded bg-orange-500/25 px-1 font-medium text-orange-800 dark:text-orange-200">
+                        ESI
                       </span>
                     )}
                     <span className="rounded bg-slate-500/20 px-1 text-slate-700 dark:text-slate-200">
@@ -841,7 +1391,7 @@ export function TracePanel() {
             {mergeRows.map((row, idx) => {
               const isSelected = row.key === selectedMergeKey;
               const hl = isHighlighted(row.id, row.isExtended, row.data);
-              const flashArr = flashTimesRef.current.get(row.key);
+              const flashArr = !isOffline ? flashTimesRef.current.get(row.key) : undefined;
               const dec = showDbc ? row.decoded : null;
               const isExpanded = !!dec && expandedMergeKeys.has(row.key);
               return (
@@ -879,11 +1429,9 @@ export function TracePanel() {
                     </span>
                     <span>
                       <span
-                        className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${
-                          row.channel === 0
-                            ? "bg-sky-500/20 text-sky-800 dark:text-sky-300"
-                            : "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
-                        }`}
+                        className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${channelBadgeClass(
+                          row.channel
+                        )}`}
                       >
                         CAN{row.channel}
                       </span>
@@ -964,7 +1512,7 @@ export function TracePanel() {
                     </span>
                   </div>
 
-                  {/* Inline ZCANPRO-style collapsible signal tree for Merge Mode */}
+                  {/* Inline collapsible signal tree for Merge Mode */}
                   {isExpanded && dec && (
                     <div className="border-b border-slate-300 bg-slate-100/90 py-1 pr-3 pl-9 dark:border-slate-700 dark:bg-[#10151f]">
                       <div className="grid grid-cols-[11.5rem_9rem_7.5rem_1fr_4.5rem] items-center gap-2 border-b border-slate-300/70 pb-0.5 text-[0.6875rem] font-semibold text-slate-600 dark:border-slate-700/70 dark:text-slate-400">
@@ -1018,7 +1566,7 @@ export function TracePanel() {
                                 )
                               }
                               className="inline-flex items-center gap-0.5 rounded bg-sky-600/20 px-1.5 py-0 text-[0.6875rem] font-medium text-sky-800 hover:bg-sky-600 hover:text-white dark:text-sky-300"
-                              title="添加到实时曲线并查看"
+                              title={isOffline ? "从整份离线日志提取完整波形" : "添加到实时曲线并查看"}
                             >
                               <LineChart className="h-2.5 w-2.5" />
                               曲线
@@ -1050,6 +1598,11 @@ export function TracePanel() {
                   ? ` × ${sel.count} (Min ${(sel.minPeriodUs / 1000).toFixed(2)}ms / Max ${(sel.maxPeriodUs / 1000).toFixed(2)}ms)`
                   : ""}
               </span>
+              {"utcMs" in sel && sel.utcMs != null && (
+                <span className="text-[0.72rem] text-slate-600 dark:text-slate-300">
+                  {formatUtcFull(sel.utcMs)}
+                </span>
+              )}
               {dec && (
                 <span className="rounded bg-teal-500/20 px-1.5 py-0 text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
                   {dec.messageName} · {dec.dbName}
@@ -1085,7 +1638,7 @@ export function TracePanel() {
                         )
                       }
                       className="rounded bg-sky-500/20 px-1 py-0 text-[0.6875rem] text-sky-700 hover:bg-sky-600 hover:text-white dark:text-sky-300"
-                      title="加入实时曲线"
+                      title={isOffline ? "从离线日志提取整段波形" : "加入实时曲线"}
                     >
                       +曲线
                     </button>

@@ -6,10 +6,8 @@ import type {
   CanChannelConfig,
   DbcDatabase,
   DeviceEntry,
-  LogFormat,
   PeriodicTxTask,
   PlotSeriesDef,
-  RecorderStatusDto,
   SessionStatusDto,
   StartChannelsRequest,
   TriggerRule,
@@ -212,10 +210,8 @@ interface WorkbenchContextValue {
     signalName: string;
     unit: string;
     channel?: number | null;
+    offline?: boolean;
   }) => Promise<void>;
-  recorder: RecorderStatusDto | null;
-  startRecording: (path: string | null, format: LogFormat) => Promise<RecorderStatusDto | null>;
-  stopRecording: () => Promise<RecorderStatusDto | null>;
   focusPanel: (panelId: string) => void;
 }
 
@@ -269,7 +265,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [dbcs, setDbcs] = useState<DbcDatabase[]>([]);
   const [plotSeries, setPlotSeries] = useState<PlotSeriesDef[]>([]);
-  const [recorder, setRecorder] = useState<RecorderStatusDto | null>(null);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -637,10 +632,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       signalName: string;
       unit: string;
       channel?: number | null;
+      offline?: boolean;
     }) => {
       const seriesId = `dbc:${opts.msgId.toString(16)}:${opts.signalName}`;
       const color = PLOT_PALETTE[plotSeries.length % PLOT_PALETTE.length];
-      await addPlotSeries({
+      const def: PlotSeriesDef = {
         seriesId,
         label: `${opts.msgName}.${opts.signalName}`,
         color,
@@ -649,33 +645,20 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         msgId: opts.msgId,
         isExtended: opts.isExtended,
         source: { kind: "dbcSignal", signalName: opts.signalName },
-      });
+      };
+      if (opts.offline) {
+        try {
+          const list = await canApi.plotOfflineSeries(def);
+          setPlotSeries(list);
+        } catch (e) {
+          setErrorMsg(String(e));
+        }
+      } else {
+        await addPlotSeries(def);
+      }
     },
     [addPlotSeries, plotSeries.length]
   );
-
-  const startRecording = useCallback(async (path: string | null, format: LogFormat) => {
-    setErrorMsg(null);
-    try {
-      const st = await canApi.startRecording(path, format);
-      setRecorder(st);
-      return st;
-    } catch (e) {
-      setErrorMsg(String(e));
-      return null;
-    }
-  }, []);
-
-  const stopRecording = useCallback(async () => {
-    try {
-      const st = await canApi.stopRecording();
-      setRecorder(st);
-      return st;
-    } catch (e) {
-      setErrorMsg(String(e));
-      return null;
-    }
-  }, []);
 
   // Persist workspace preferences cleanly
   useEffect(() => {
@@ -750,21 +733,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     refreshDbcs();
     refreshPlotSeries();
     canApi.getStatus().then(setStatus).catch(() => {});
-    canApi.getRecorderStatus().then(setRecorder).catch(() => {});
   }, [refreshDevices, refreshDbcs, refreshPlotSeries]);
 
   // Poll status smoothly (250ms while running, 1000ms idle)
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const intervalMs = status?.running || recorder?.active ? 250 : 1000;
+    const intervalMs = status?.running ? 250 : 1000;
     const timer = window.setInterval(async () => {
       try {
-        const [st, rec] = await Promise.all([
-          canApi.getStatus(),
-          canApi.getRecorderStatus(),
-        ]);
+        const st = await canApi.getStatus();
         setStatus(st);
-        setRecorder(rec);
         if (st.lastError) {
           setErrorMsg(st.lastError);
         }
@@ -773,7 +751,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [status?.running, recorder?.active]);
+  }, [status?.running]);
 
   return (
     <WorkbenchContext.Provider
@@ -827,9 +805,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         addPlotSeries,
         removePlotSeries,
         quickAddDbcPlot,
-        recorder,
-        startRecording,
-        stopRecording,
         focusPanel,
       }}
     >

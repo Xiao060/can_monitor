@@ -492,6 +492,7 @@ pub fn parse_filter_from_json(args: &Value) -> TraceFilter {
         Some("BrsOnly") => FrameKindFilter::BrsOnly,
         Some("ExtendedOnly") => FrameKindFilter::ExtendedOnly,
         Some("RemoteOnly") => FrameKindFilter::RemoteOnly,
+        Some("ErrorOnly") => FrameKindFilter::ErrorOnly,
         _ => FrameKindFilter::All,
     };
     TraceFilter {
@@ -512,6 +513,8 @@ pub fn parse_filter_from_json(args: &Value) -> TraceFilter {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(String::from),
+        start_sec: args.get("startSec").and_then(Value::as_f64),
+        end_sec: args.get("endSec").and_then(Value::as_f64),
     }
 }
 

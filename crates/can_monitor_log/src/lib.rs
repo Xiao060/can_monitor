@@ -1,3 +1,6 @@
+pub mod blf;
+pub mod offline;
+
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,11 +12,16 @@ use std::thread::{self, JoinHandle};
 use serde::{Deserialize, Serialize};
 use can_monitor_core::{CanFrame, FrameDirection};
 
+pub use offline::{
+    OfflineLogMetaDto, OfflineLogStore, OfflineSearchResultDto, OfflineSort, OfflineSortCol,
+};
+
 const ZLOG_MAGIC: &[u8; 8] = b"ZQLG0001";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogFormat {
+    Blf,
     Asc,
     Csv,
     Zlog,
@@ -27,6 +35,7 @@ impl LogFormat {
             .map(|s| s.to_ascii_lowercase())
             .as_deref()
         {
+            Some("blf") => Self::Blf,
             Some("csv") => Self::Csv,
             Some("zlog") => Self::Zlog,
             _ => Self::Asc,
@@ -35,6 +44,7 @@ impl LogFormat {
 
     pub fn extension(self) -> &'static str {
         match self {
+            Self::Blf => "blf",
             Self::Asc => "asc",
             Self::Csv => "csv",
             Self::Zlog => "zlog",
@@ -96,6 +106,10 @@ fn write_header<W: Write>(w: &mut W, format: LogFormat) -> std::io::Result<u64> 
             w.write_all(ZLOG_MAGIC)?;
             Ok(ZLOG_MAGIC.len() as u64)
         }
+        LogFormat::Blf => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "暂不支持直接写出 .blf 格式，请使用 .asc / .csv / .zlog",
+        )),
     }
 }
 
@@ -170,6 +184,10 @@ pub fn write_frame<W: Write>(
             w.write_all(payload)?;
             Ok((15 + payload.len()) as u64)
         }
+        LogFormat::Blf => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "暂不支持直接写出 .blf 格式，请使用 .asc / .csv / .zlog",
+        )),
     }
 }
 
@@ -309,6 +327,9 @@ pub fn export_frames_to_file(
     frames: &[CanFrame],
     csv_dbc_notes: Option<&[String]>,
 ) -> Result<ExportTraceResult, String> {
+    if format == LogFormat::Blf {
+        return Err("暂不支持直接导出为 .blf 格式，请选择 .asc / .csv / .zlog".into());
+    }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -372,10 +393,15 @@ pub fn export_frames_to_file(
     })
 }
 
-/// Loads frames from `.asc`, `.csv`, or `.zlog` file for offline/bus replay.
+/// Loads frames from `.blf`, `.asc`, `.csv`, or `.zlog` file for offline inspection / CLI analysis.
 pub fn load_log_file(path: &Path) -> Result<(LogFormat, Vec<CanFrame>), String> {
     let format = LogFormat::from_path(path);
     match format {
+        LogFormat::Blf => {
+            let cancel = AtomicBool::new(false);
+            let store = OfflineLogStore::load_file(path, &mut |_| {}, &cancel)?;
+            Ok((format, store.collect_frames(None)))
+        }
         LogFormat::Zlog => {
             let mut file = File::open(path).map_err(|e| format!("打开文件失败: {e}"))?;
             parse_zlog(&mut file).map(|frames| (format, frames))
@@ -396,7 +422,7 @@ pub fn load_log_from_text(filename: &str, content: &str) -> Result<(LogFormat, V
     match format {
         LogFormat::Csv => parse_csv(content.as_bytes()).map(|f| (format, f)),
         LogFormat::Asc => parse_asc(content.as_bytes()).map(|f| (format, f)),
-        LogFormat::Zlog => Err("二进制 .zlog 文件请通过路径加载".into()),
+        LogFormat::Zlog | LogFormat::Blf => Err("二进制 .blf / .zlog 文件请通过路径加载".into()),
     }
 }
 
@@ -640,6 +666,7 @@ mod tests {
                 LogFormat::Asc => parse_asc(&buf[..]).unwrap(),
                 LogFormat::Csv => parse_csv(&buf[..]).unwrap(),
                 LogFormat::Zlog => parse_zlog(&mut &buf[..]).unwrap(),
+                LogFormat::Blf => unreachable!(),
             };
             assert_eq!(parsed.len(), 2, "failed len for {fmt:?}");
             assert_eq!(parsed[0].id, 0x123);

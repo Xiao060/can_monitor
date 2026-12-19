@@ -13,11 +13,9 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   BarChart3,
-  Circle,
   Cpu,
   Copy,
   Database,
-  Disc,
   ExternalLink,
   Filter,
   Keyboard,
@@ -54,7 +52,6 @@ import { DevicePanel } from "./panels/DevicePanel";
 import { HwFilterPanel } from "./panels/HwFilterPanel";
 import { J1939Panel } from "./panels/J1939Panel";
 import { PlotPanel } from "./panels/PlotPanel";
-import { ReplayPanel } from "./panels/ReplayPanel";
 import { StatsPanel } from "./panels/StatsPanel";
 import { TracePanel } from "./panels/TracePanel";
 import { TxPanel } from "./panels/TxPanel";
@@ -71,14 +68,13 @@ import {
   type PanelId,
 } from "./utils/panelWindows";
 
-const LAYOUT_STORAGE_KEY = "can-monitor-dockview-layout-v4";
+const LAYOUT_STORAGE_KEY = "can-monitor-dockview-layout-v5";
 
 const panelComponents: Record<string, React.FC<IDockviewPanelProps>> = {
   device: () => <DevicePanel />,
   trace: () => <TracePanel />,
   plot: () => <PlotPanel />,
   dbc: () => <DbcPanel />,
-  replay: () => <ReplayPanel />,
   uds: () => <UdsPanel />,
   canopen: () => <CanOpenPanel />,
   j1939: () => <J1939Panel />,
@@ -92,7 +88,6 @@ const panelBodyRenderers: Record<PanelId, React.FC> = {
   trace: TracePanel,
   plot: PlotPanel,
   dbc: DbcPanel,
-  replay: ReplayPanel,
   uds: UdsPanel,
   canopen: CanOpenPanel,
   j1939: J1939Panel,
@@ -167,12 +162,6 @@ function applyDefaultLayout(api: DockviewApi, scale = 1.0) {
     position: { referencePanel: "trace", direction: "within" },
   });
   api.addPanel({
-    id: "replay",
-    component: "replay",
-    title: PANEL_META.replay.title,
-    position: { referencePanel: "trace", direction: "within" },
-  });
-  api.addPanel({
     id: "uds",
     component: "uds",
     title: PANEL_META.uds.title,
@@ -233,9 +222,6 @@ function WorkbenchShell() {
     stopChannels,
     clearTrace,
     setPaused,
-    recorder,
-    startRecording,
-    stopRecording,
   } = useWorkbench();
 
   const [showHelp, setShowHelp] = useState(false);
@@ -458,21 +444,14 @@ function WorkbenchShell() {
           clearTrace();
           return;
         }
-        if (k === "r") {
-          ev.preventDefault();
-          if (recorder?.active) stopRecording();
-          else startRecording(null, "asc");
-          return;
-        }
         const map: Record<string, PanelId> = {
           "1": "trace",
           "2": "plot",
           "3": "dbc",
-          "4": "replay",
-          "5": "uds",
-          "6": "canopen",
-          "7": "j1939",
-          "8": "stats",
+          "4": "uds",
+          "5": "canopen",
+          "6": "j1939",
+          "7": "stats",
         };
         if (map[k]) {
           ev.preventDefault();
@@ -491,7 +470,6 @@ function WorkbenchShell() {
     clearTrace,
     connected,
     ensurePanel,
-    recorder?.active,
     resetDisplayPrefs,
     running,
     setPaused,
@@ -499,10 +477,8 @@ function WorkbenchShell() {
     showDisplay,
     showHelp,
     startChannels,
-    startRecording,
     stepFontScale,
     stopChannels,
-    stopRecording,
   ]);
 
   return (
@@ -553,34 +529,6 @@ function WorkbenchShell() {
           清空
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (recorder?.active) {
-              stopRecording();
-            } else {
-              startRecording(null, "asc");
-            }
-          }}
-          className={`inline-flex items-center gap-1 rounded px-2 py-1 font-medium ${
-            recorder?.active
-              ? "bg-rose-600 text-white hover:bg-rose-500"
-              : "border border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
-          }`}
-          title={
-            recorder?.active
-              ? `正在录制 (${recorder.framesWritten} 帧) — 点击停止`
-              : "一键开始流式录制 (.asc)"
-          }
-        >
-          <Circle
-            className={`h-2.5 w-2.5 ${
-              recorder?.active ? "animate-pulse fill-white text-white" : "fill-rose-500 text-rose-500"
-            }`}
-          />
-          {recorder?.active ? `REC ${recorder.framesWritten}` : "录制"}
-        </button>
-
         <div className="h-4 w-px bg-slate-300 dark:bg-slate-700" />
 
         {/* View Shortcuts (Left-click: focus; Right-click or Shift+click: pop out to independent window) */}
@@ -595,7 +543,6 @@ function WorkbenchShell() {
               { id: "trace", label: "监控", Icon: Activity, cls: "text-emerald-500 dark:text-emerald-400" },
               { id: "plot", label: "曲线", Icon: LineChart, cls: "text-pink-500 dark:text-pink-400" },
               { id: "dbc", label: "DBC", Icon: Database, cls: "text-teal-600 dark:text-teal-400" },
-              { id: "replay", label: "录放", Icon: Disc, cls: "text-rose-500 dark:text-rose-400" },
               { id: "tx", label: "发送", Icon: Send, cls: "text-amber-500 dark:text-amber-400" },
               { id: "stats", label: "统计", Icon: BarChart3, cls: "text-violet-500 dark:text-violet-400" },
               { id: "hwFilter", label: "滤波", Icon: Filter, cls: "text-cyan-600 dark:text-cyan-400" },
@@ -913,8 +860,7 @@ function WorkbenchShell() {
                 ["F5", "启动 / 停止 CAN 通道"],
                 ["Space", "暂停 / 恢复监控滚屏（非输入框状态）"],
                 ["Ctrl + L", "清空当前帧缓存"],
-                ["Ctrl + R", "开始 / 停止流式录制 (.asc)"],
-                ["Ctrl + 1 ~ 8", "快速切换：监控 / 曲线 / DBC / 录放 / UDS / CANopen / J1939 / 统计"],
+                ["Ctrl + 1 ~ 7", "快速切换：监控 / 曲线 / DBC / UDS / CANopen / J1939 / 统计"],
                 ["Ctrl + = / - / 0", "高分屏全局字体放大 / 缩小 / 复位 100%"],
                 ["标签页↗ / 视图右键", "将任意子窗口弹出为独立多屏窗口"],
                 ["Enter / Shift+Enter", "高亮搜索栏内跳转下一条 / 上一条匹配帧"],

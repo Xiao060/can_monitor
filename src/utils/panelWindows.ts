@@ -10,7 +10,6 @@ export type PanelId =
   | "hwFilter"
   | "dbc"
   | "plot"
-  | "replay"
   | "uds"
   | "canopen"
   | "j1939";
@@ -23,7 +22,6 @@ export const PANEL_META: Record<
   trace: { title: "CAN / CAN-FD 实时监控", width: 1180, height: 740 },
   plot: { title: "实时曲线", width: 1080, height: 680 },
   dbc: { title: "DBC 数据库", width: 1040, height: 700 },
-  replay: { title: "录制与回放", width: 920, height: 620 },
   uds: { title: "UDS 诊断", width: 1040, height: 720 },
   canopen: { title: "CANopen", width: 1040, height: 700 },
   j1939: { title: "SAE J1939", width: 1040, height: 700 },

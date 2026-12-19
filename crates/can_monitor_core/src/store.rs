@@ -27,6 +27,12 @@ pub struct TraceRowDto {
     pub is_remote: bool,
     pub is_fd: bool,
     pub is_brs: bool,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default)]
+    pub is_esi: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_ms: Option<i64>,
     pub data: Vec<u8>,
 }
 
@@ -44,6 +50,9 @@ impl From<&StoredFrame> for TraceRowDto {
             is_remote: s.frame.is_remote,
             is_fd: s.frame.is_fd,
             is_brs: s.frame.is_brs,
+            is_error: false,
+            is_esi: false,
+            utc_ms: None,
             data: s.frame.payload().to_vec(),
         }
     }
@@ -170,6 +179,7 @@ pub enum FrameKindFilter {
     BrsOnly,
     ExtendedOnly,
     RemoteOnly,
+    ErrorOnly,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -179,13 +189,19 @@ pub struct TraceFilter {
     pub direction: Option<FrameDirection>,
     #[serde(default)]
     pub frame_kind: FrameKindFilter,
-    /// Supports comma-separated hex IDs, ranges (e.g. "100-1FF, 321"), or substring match.
+    /// Supports comma-separated hex IDs, ranges (e.g. "100-1FF, 321"), optional `@ch`, or substring match.
     pub id_query: Option<String>,
     /// When true, acts as ID blacklist (excludes IDs matching `id_query`).
     #[serde(default)]
     pub id_exclude: bool,
     /// Hex byte pattern with optional `??` wildcards, e.g. "55 ?? AA".
     pub data_pattern: Option<String>,
+    /// Optional inclusive relative start time in seconds (used primarily in offline log mode).
+    #[serde(default)]
+    pub start_sec: Option<f64>,
+    /// Optional inclusive relative end time in seconds (used primarily in offline log mode).
+    #[serde(default)]
+    pub end_sec: Option<f64>,
 }
 
 enum IdToken {
@@ -304,6 +320,9 @@ impl CompiledFilter {
                 if !f.is_remote {
                     return false;
                 }
+            }
+            FrameKindFilter::ErrorOnly => {
+                return false;
             }
         }
 

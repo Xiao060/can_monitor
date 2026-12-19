@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 can_monitor_core = { path = "../can_monitor_core" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 serde = { version = "1", features = ["derive"] }

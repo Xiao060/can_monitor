@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use can_monitor_core::CanFrame;
 use can_monitor_dbc::{DbcManager, RawBitSpec, decode_raw_spec};
+use can_monitor_log::OfflineLogStore;
 
 const MAX_POINTS_PER_SERIES: usize = 60_000;
 const MAX_SERIES: usize = 16;
@@ -176,6 +177,81 @@ impl PlotStore {
             existing.def = def;
         } else {
             self.series.push(SeriesBuffer::new(def));
+        }
+        Ok(self.list_defs())
+    }
+
+    /// Registers a series and populates its full waveform directly from an `OfflineLogStore`.
+    /// Preserves min/max peaks if the log exceeds `MAX_POINTS_PER_SERIES`.
+    pub fn ingest_offline_series(
+        &mut self,
+        def: PlotSeriesDef,
+        offline: &OfflineLogStore,
+        dbc: &DbcManager,
+    ) -> Result<Vec<PlotSeriesDef>, String> {
+        let series_id = def.series_id.clone();
+        self.add_series(def.clone())?;
+
+        let mut samples: Vec<(f64, f64)> = Vec::new();
+        offline.for_each_matching_frame(def.channel, def.msg_id, def.is_extended, |t, ch, payload| {
+            let val = match &def.source {
+                PlotSource::DbcSignal { signal_name } => {
+                    dbc.decode_signal_value(ch, def.msg_id, def.is_extended, signal_name, payload)
+                }
+                PlotSource::RawBits(spec) => Some(decode_raw_spec(payload, *spec)),
+            };
+            if let Some(v) = val
+                && v.is_finite()
+            {
+                samples.push((t, v));
+            }
+        });
+
+        let Some(buf) = self.series.iter_mut().find(|s| s.def.series_id == series_id) else {
+            return Ok(self.list_defs());
+        };
+        buf.clear_data();
+
+        if samples.len() <= MAX_POINTS_PER_SERIES {
+            for (t, v) in samples {
+                buf.push(t, v);
+                if t > self.latest_time_sec {
+                    self.latest_time_sec = t;
+                }
+            }
+        } else {
+            let buckets = MAX_POINTS_PER_SERIES / 2;
+            let bucket_size = samples.len() as f64 / buckets as f64;
+            for b in 0..buckets {
+                let start = (b as f64 * bucket_size) as usize;
+                let end = (((b + 1) as f64 * bucket_size) as usize).min(samples.len());
+                if start >= end {
+                    continue;
+                }
+                let mut min_pt = samples[start];
+                let mut max_pt = samples[start];
+                for &pt in &samples[start + 1..end] {
+                    if pt.1 < min_pt.1 {
+                        min_pt = pt;
+                    }
+                    if pt.1 > max_pt.1 {
+                        max_pt = pt;
+                    }
+                }
+                let ordered = if min_pt.0 <= max_pt.0 {
+                    [min_pt, max_pt]
+                } else {
+                    [max_pt, min_pt]
+                };
+                buf.push(ordered[0].0, ordered[0].1);
+                if ordered[1] != ordered[0] {
+                    buf.push(ordered[1].0, ordered[1].1);
+                }
+                let t_max = ordered[0].0.max(ordered[1].0);
+                if t_max > self.latest_time_sec {
+                    self.latest_time_sec = t_max;
+                }
+            }
         }
         Ok(self.list_defs())
     }

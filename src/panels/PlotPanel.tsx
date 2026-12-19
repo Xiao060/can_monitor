@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import uPlot from "uplot";
 import {
   Camera,
@@ -136,6 +137,21 @@ export function PlotPanel() {
         .join("|"),
     [plotSeries, rightAxisIds]
   );
+
+  // Switch to full-history window when an offline log series is plotted
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    listen<boolean>("can-monitor:plot-full-window", () => {
+      setWindowSec(0);
+      setPaused(false);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   // Poll plot data at ~25 FPS while active
   useEffect(() => {

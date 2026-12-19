@@ -2921,11 +2921,12 @@ mod tests {
     }
 
     #[test]
-    fn phase3_dbc_plot_record_and_replay_e2e() {
+    fn phase3_dbc_plot_record_and_offline_log_e2e() {
         use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
         use can_monitor_dbc::{BUILTIN_DEMO_DBC, RawBitSpec};
+        use can_monitor_log::{OfflineLogStore, OfflineSort};
         use crate::plotting::{PlotSeriesDef, PlotSource};
-        use crate::replay::ReplayEngine;
 
         let mut session = CanSession::new();
         let db_id = {
@@ -2935,10 +2936,8 @@ mod tests {
                 .db_id
         };
 
-        // Subscribe DBC signal (Motorola BusVoltageV + signed MotorTorqueNm) AND RawBits (MotorSpeedRpm)
-        {
-            let mut plot = session.plot.write().unwrap();
-            plot.add_series(PlotSeriesDef {
+        let series_defs = vec![
+            PlotSeriesDef {
                 series_id: "dbc:vbus".into(),
                 label: "BusVoltageV".into(),
                 color: "#38bdf8".into(),
@@ -2949,9 +2948,8 @@ mod tests {
                 source: PlotSource::DbcSignal {
                     signal_name: "BusVoltageV".into(),
                 },
-            })
-            .unwrap();
-            plot.add_series(PlotSeriesDef {
+            },
+            PlotSeriesDef {
                 series_id: "dbc:torque".into(),
                 label: "MotorTorqueNm".into(),
                 color: "#34d399".into(),
@@ -2962,9 +2960,8 @@ mod tests {
                 source: PlotSource::DbcSignal {
                     signal_name: "MotorTorqueNm".into(),
                 },
-            })
-            .unwrap();
-            plot.add_series(PlotSeriesDef {
+            },
+            PlotSeriesDef {
                 series_id: "raw:rpm".into(),
                 label: "RawRPM".into(),
                 color: "#fbbf24".into(),
@@ -2980,9 +2977,8 @@ mod tests {
                     factor: 0.5,
                     offset: 0.0,
                 }),
-            })
-            .unwrap();
-        }
+            },
+        ];
 
         // Encode VCU_DriveCmd (0x100) using DBC encoder
         let mut vals = HashMap::new();
@@ -3044,49 +3040,17 @@ mod tests {
         assert!(stopped.frames_written >= 5, "expected >=5 recorded frames, got {}", stopped.frames_written);
         session.disconnect();
 
-        // Clear live stores and verify offline instant replay refills FrameStore + PlotStore accurately
-        session.reader().clear_trace();
-        session.plot.write().unwrap().clear_data();
-        assert_eq!(session.store.read().unwrap().len(), 0);
+        // Load directly into columnar OfflineLogStore and verify trace window + DBC decode + full offline Plot ingest
+        let cancel = AtomicBool::new(false);
+        let offline = OfflineLogStore::load_file(&asc_path, &mut |_| {}, &cancel).unwrap();
+        assert!(offline.len() >= 5, "expected >=5 offline frames");
 
-        let mut replay = ReplayEngine::new();
-        let loaded = replay.load_file(asc_path.to_str().unwrap()).unwrap();
-        assert!(loaded.loaded && loaded.total_frames >= 5);
-        replay.set_options(0.0, false, false);
-        replay
-            .start(
-                Arc::clone(&session.store),
-                Arc::clone(&session.dbc),
-                Arc::clone(&session.plot),
-                Arc::clone(&session.proto),
-                |_| Ok(()),
-            )
-            .unwrap();
-
-        for _ in 0..40 {
-            if !replay.status().playing {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!replay.status().playing);
-
-        let replayed_count = session.store.read().unwrap().len();
-        assert!(replayed_count >= 5, "expected replayed frames in store");
-
-        // Verify DBC decoding of replayed frame
-        let win = session
-            .store
-            .read()
-            .unwrap()
-            .query_window(0, 10, &TraceFilter::default());
+        let win = offline.query_window(0, 10, &TraceFilter::default(), OfflineSort::default());
         let first = &win.rows[0];
-        let dec = session
-            .dbc
-            .read()
-            .unwrap()
+        let dbc_guard = session.dbc.read().unwrap();
+        let dec = dbc_guard
             .decode_frame(first.channel, first.id, first.is_extended, &first.data)
-            .expect("replayed 0x100 frame should decode");
+            .expect("offline 0x100 frame should decode");
         assert_eq!(dec.message_name, "VCU_DriveCmd");
         let sig_map: HashMap<&str, &can_monitor_dbc::DecodedSignalDto> =
             dec.signals.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -3094,6 +3058,13 @@ mod tests {
         assert!((sig_map["MotorTorqueNm"].physical_value - (-45.5)).abs() < 1e-6);
         assert!((sig_map["BusVoltageV"].physical_value - 385.2).abs() < 1e-3);
         assert_eq!(sig_map["DriveMode"].enum_label.as_deref(), Some("Reverse"));
+
+        {
+            let mut plot = session.plot.write().unwrap();
+            for def in series_defs {
+                plot.ingest_offline_series(def, &offline, &dbc_guard).unwrap();
+            }
+        }
 
         // Verify PlotStore sampled both DBC & RawBits series and exports CSV
         let snap = session.plot.read().unwrap().snapshot(0.0, 500);

@@ -8,19 +8,21 @@ import type {
   EdsPickResultDto,
   EdsSummaryDto,
   EncodedDbcFrameDto,
+  ExportLogFormat,
   ExportTraceResult,
   HwFilterConfigDto,
   IsoTpConfig,
   J1939SnapshotDto,
   LocalApiInfo,
-  LogFormat,
+  LogImportProgressDto,
   MergeSnapshotDto,
+  OfflineLogMetaDto,
+  OfflineSearchResultDto,
+  OfflineSort,
   PeriodicTxTask,
   PlotSeriesDef,
   PlotSnapshotDto,
-  RecorderStatusDto,
   RelayConfigDto,
-  ReplayStatusDto,
   SdoResultDto,
   SecurityAlgo,
   SendFrameRequest,
@@ -107,23 +109,37 @@ export const canApi = {
     call<PlotSnapshotDto>("get_plot_snapshot", { windowSec, maxPoints }),
   exportPlotCsv: () => call<string>("export_plot_csv"),
 
-  // Phase 3: Streaming Recorder & Replay
-  startRecording: (path: string | null, format: LogFormat) =>
-    call<RecorderStatusDto>("start_recording", { path, format }),
-  stopRecording: () => call<RecorderStatusDto>("stop_recording"),
-  getRecorderStatus: () => call<RecorderStatusDto>("get_recorder_status"),
-  replayLoadFile: (path: string) =>
-    call<ReplayStatusDto>("replay_load_file", { path }),
-  replayLoadText: (filename: string, content: string) =>
-    call<ReplayStatusDto>("replay_load_text", { filename, content }),
-  replayGetStatus: () => call<ReplayStatusDto>("replay_get_status"),
-  replaySetOptions: (speed: number, loopEnabled: boolean, sendToBus: boolean) =>
-    call<ReplayStatusDto>("replay_set_options", { speed, loopEnabled, sendToBus }),
-  replayStart: () => call<ReplayStatusDto>("replay_start"),
-  replayPause: () => call<ReplayStatusDto>("replay_pause"),
-  replayStop: () => call<ReplayStatusDto>("replay_stop"),
-  replaySeek: (index: number) => call<ReplayStatusDto>("replay_seek", { index }),
-  replayStep: () => call<ReplayStatusDto>("replay_step"),
+  // Offline Log Viewer (BLF / ASC / CSV / ZLOG)
+  importLogDialog: () => call<OfflineLogMetaDto | null>("import_log_dialog"),
+  importLogFile: (path: string) => call<OfflineLogMetaDto>("import_log_file", { path }),
+  cancelLogImport: () => call<void>("cancel_log_import"),
+  getLogImportProgress: () => call<LogImportProgressDto>("get_log_import_progress"),
+  getOfflineLogMeta: () => call<OfflineLogMetaDto | null>("get_offline_log_meta"),
+  closeOfflineLog: () => call<void>("close_offline_log"),
+  getOfflineTraceWindow: (
+    start: number,
+    count: number,
+    filter: TraceFilter,
+    sort: OfflineSort
+  ) => call<TraceWindowDto>("get_offline_trace_window", { start, count, filter, sort }),
+  getOfflineMergeRows: (filter: TraceFilter) =>
+    call<MergeSnapshotDto>("get_offline_merge_rows", { filter }),
+  searchOfflineTrace: (
+    query: string,
+    fromPos: number,
+    forward: boolean,
+    filter: TraceFilter,
+    sort: OfflineSort
+  ) =>
+    call<OfflineSearchResultDto>("search_offline_trace", {
+      query,
+      fromPos,
+      forward,
+      filter,
+      sort,
+    }),
+  plotOfflineSeries: (def: PlotSeriesDef) =>
+    call<PlotSeriesDef[]>("plot_offline_series", { def }),
 
   // Phase 4: CAN0 <-> CAN1 Bridge Relay
   getRelayConfig: () => call<RelayConfigDto>("get_relay_config"),
@@ -193,18 +209,17 @@ export const canApi = {
   pickAndLoadDbc: (channel: number | null) =>
     call<DbcPickResultDto | null>("pick_and_load_dbc", { channel }),
   pickAndLoadEds: () => call<EdsPickResultDto | null>("pick_and_load_eds"),
-  pickAndLoadReplay: () => call<ReplayStatusDto | null>("pick_and_load_replay"),
-  pickRecordSavePath: (format: LogFormat) =>
-    call<string | null>("pick_record_save_path", { format }),
   exportTraceDialog: (
-    format: LogFormat,
+    format: ExportLogFormat,
     filter: TraceFilter | null,
     includeDbc: boolean,
+    source: "live" | "offline" = "live"
   ) =>
     call<ExportTraceResult | null>("export_trace_dialog", {
       format,
       filter,
       includeDbc,
+      source,
     }),
   savePlotCsvDialog: () => call<string | null>("save_plot_csv_dialog"),
   savePngDialog: (dataUrl: string) =>

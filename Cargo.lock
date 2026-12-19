@@ -362,6 +362,7 @@ name = "can_monitor_log"
 version = "0.1.0"
 dependencies = [
  "can_monitor_core",
+ "flate2",
  "serde",
 ]
 
