@@ -435,6 +435,9 @@ export interface ArxmlMapResultDto {
 
 export interface DecodedSignalDto {
   name: string;
+  startBit: number;
+  length: number;
+  isBigEndian: boolean;
   rawValue: number;
   physicalValue: number;
   formatted: string;

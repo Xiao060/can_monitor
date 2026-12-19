@@ -852,6 +852,28 @@ fn search_offline_trace(
 }
 
 #[tauri::command]
+fn jump_offline_time(
+    state: State<'_, AppState>,
+    target_sec: f64,
+    filter: Option<TraceFilter>,
+    sort: Option<OfflineSort>,
+) -> OfflineSearchResultDto {
+    let flt = filter.unwrap_or_default();
+    let srt = sort.unwrap_or_default();
+    let guard = state.offline_log.read().unwrap();
+    let Some(offline) = guard.as_ref() else {
+        return OfflineSearchResultDto {
+            found: false,
+            view_index: None,
+            seq: None,
+            ordinal: 0,
+            total_matches: 0,
+        };
+    };
+    offline.jump_to_time(target_sec, &flt, srt)
+}
+
+#[tauri::command]
 async fn plot_offline_series(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1562,6 +1584,7 @@ pub fn run() {
             get_offline_trace_window,
             get_offline_merge_rows,
             search_offline_trace,
+            jump_offline_time,
             plot_offline_series,
             get_relay_config,
             set_relay_config,

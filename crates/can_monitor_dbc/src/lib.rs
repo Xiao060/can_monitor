@@ -95,6 +95,9 @@ pub struct DatabaseImportResult {
 #[serde(rename_all = "camelCase")]
 pub struct DecodedSignalDto {
     pub name: String,
+    pub start_bit: u16,
+    pub length: u16,
+    pub is_big_endian: bool,
     pub raw_value: i64,
     pub physical_value: f64,
     pub formatted: String,
@@ -329,6 +332,9 @@ impl DbcMessage {
             };
             out.push(DecodedSignalDto {
                 name: sig.name.clone(),
+                start_bit: sig.start_bit,
+                length: sig.length,
+                is_big_endian: sig.is_big_endian,
                 raw_value,
                 physical_value,
                 formatted,

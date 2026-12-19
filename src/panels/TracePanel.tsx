@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
+  Copy,
   Database,
   Download,
   FileSpreadsheet,
@@ -19,15 +21,19 @@ import {
   Layers,
   LineChart,
   List,
+  Palette,
+  PanelRight,
   Pause,
   Play,
   Search,
+  Send,
   Stethoscope,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { canApi, isTauriRuntime } from "../api/canApi";
+import { FrameDetailInspector } from "../components/FrameDetailInspector";
 import { useWorkbench } from "../context/WorkbenchContext";
 import type {
   CddSummaryDto,
@@ -47,6 +53,132 @@ import type {
 const BASE_ROW_HEIGHT = 26;
 const OVERSCAN = 15;
 const CHANGE_FLASH_MS = 700;
+
+type TraceColKey = "seq" | "time" | "channel" | "dir" | "id" | "attr" | "len" | "data" | "dbc";
+type MergeColKey = "channel" | "dir" | "id" | "attr" | "len" | "count" | "period" | "data" | "dbc";
+
+const TRACE_COL_STORAGE_KEY = "can-monitor-trace-col-widths-v1";
+const MERGE_COL_STORAGE_KEY = "can-monitor-merge-col-widths-v1";
+
+const TRACE_COL_DEFAULTS: Record<TraceColKey, number> = {
+  seq: 76,
+  time: 120,
+  channel: 64,
+  dir: 46,
+  id: 104,
+  attr: 136,
+  len: 48,
+  data: 300,
+  dbc: 220,
+};
+
+const TRACE_COL_MINS: Record<TraceColKey, number> = {
+  seq: 46,
+  time: 72,
+  channel: 48,
+  dir: 36,
+  id: 68,
+  attr: 64,
+  len: 36,
+  data: 80,
+  dbc: 80,
+};
+
+const MERGE_COL_DEFAULTS: Record<MergeColKey, number> = {
+  channel: 64,
+  dir: 46,
+  id: 104,
+  attr: 124,
+  len: 48,
+  count: 76,
+  period: 96,
+  data: 280,
+  dbc: 190,
+};
+
+const MERGE_COL_MINS: Record<MergeColKey, number> = {
+  channel: 48,
+  dir: 36,
+  id: 68,
+  attr: 64,
+  len: 36,
+  count: 52,
+  period: 64,
+  data: 80,
+  dbc: 80,
+};
+
+function loadSavedColWidths<K extends string>(
+  storageKey: string,
+  defaults: Record<K, number>,
+  mins: Record<K, number>
+): Record<K, number> {
+  const out = { ...defaults };
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw) as Partial<Record<K, number>>;
+    for (const k of Object.keys(defaults) as K[]) {
+      const v = parsed[k];
+      if (typeof v === "number" && Number.isFinite(v)) {
+        out[k] = Math.max(mins[k], Math.min(1600, Math.round(v)));
+      }
+    }
+  } catch {
+    // Ignore corrupt localStorage
+  }
+  return out;
+}
+
+type RowColorTag = "rose" | "amber" | "emerald" | "sky" | "violet";
+
+const ROW_COLOR_TAGS: {
+  id: RowColorTag;
+  label: string;
+  swatch: string;
+  rowCls: string;
+}[] = [
+  {
+    id: "rose",
+    label: "红色",
+    swatch: "bg-rose-500",
+    rowCls: "bg-rose-500/20 hover:bg-rose-500/30 border-l-2 border-l-rose-500",
+  },
+  {
+    id: "amber",
+    label: "琥珀",
+    swatch: "bg-amber-500",
+    rowCls: "bg-amber-500/20 hover:bg-amber-500/30 border-l-2 border-l-amber-500",
+  },
+  {
+    id: "emerald",
+    label: "绿色",
+    swatch: "bg-emerald-500",
+    rowCls: "bg-emerald-500/20 hover:bg-emerald-500/30 border-l-2 border-l-emerald-500",
+  },
+  {
+    id: "sky",
+    label: "天蓝",
+    swatch: "bg-sky-500",
+    rowCls: "bg-sky-500/20 hover:bg-sky-500/30 border-l-2 border-l-sky-500",
+  },
+  {
+    id: "violet",
+    label: "紫色",
+    swatch: "bg-violet-500",
+    rowCls: "bg-violet-500/20 hover:bg-violet-500/30 border-l-2 border-l-violet-500",
+  },
+];
+
+function rowColorClass(tag: RowColorTag | undefined): string | null {
+  if (!tag) return null;
+  return ROW_COLOR_TAGS.find((t) => t.id === tag)?.rowCls ?? null;
+}
+
+function csvCell(s: string): string {
+  if (/[,"\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
 
 const CHANNEL_BADGE_STYLES = [
   "bg-sky-500/20 text-sky-800 dark:text-sky-300",
@@ -179,6 +311,170 @@ export function TracePanel() {
 
   // Trace mode state
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
+  const [selectedSeqs, setSelectedSeqs] = useState<Set<number>>(() => new Set());
+  const [selectionAnchorIdx, setSelectionAnchorIdx] = useState<number | null>(null);
+  const [rowColors, setRowColors] = useState<Map<number, RowColorTag>>(() => new Map());
+  const [idColors, setIdColors] = useState<Map<number, RowColorTag>>(() => new Map());
+  const [jumpTimeInput, setJumpTimeInput] = useState("");
+  const jumpTimeRef = useRef<HTMLInputElement | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    row: TraceRowDto;
+  } | null>(null);
+
+  // Right-side detail inspector split state (persisted width + toggle)
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("can-monitor-trace-inspector-width"));
+    return Number.isFinite(saved) && saved >= 260 && saved <= 760 ? saved : 380;
+  });
+  const resizingRef = useRef<{ startX: number; startW: number } | null>(null);
+
+  // Resizable column widths for left Trace / Merge table
+  const [traceColWidths, setTraceColWidths] = useState<Record<TraceColKey, number>>(() =>
+    loadSavedColWidths(TRACE_COL_STORAGE_KEY, TRACE_COL_DEFAULTS, TRACE_COL_MINS)
+  );
+  const [mergeColWidths, setMergeColWidths] = useState<Record<MergeColKey, number>>(() =>
+    loadSavedColWidths(MERGE_COL_STORAGE_KEY, MERGE_COL_DEFAULTS, MERGE_COL_MINS)
+  );
+  const headerScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TRACE_COL_STORAGE_KEY, JSON.stringify(traceColWidths));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [traceColWidths]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MERGE_COL_STORAGE_KEY, JSON.stringify(mergeColWidths));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [mergeColWidths]);
+
+  const startResizeTraceCol = (e: React.MouseEvent, col: TraceColKey) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = traceColWidths[col];
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(
+        TRACE_COL_MINS[col],
+        Math.min(1600, Math.round(startW + (ev.clientX - startX)))
+      );
+      setTraceColWidths((prev) => (prev[col] === next ? prev : { ...prev, [col]: next }));
+    };
+    const onUp = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startResizeMergeCol = (e: React.MouseEvent, col: MergeColKey) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = mergeColWidths[col];
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(
+        MERGE_COL_MINS[col],
+        Math.min(1600, Math.round(startW + (ev.clientX - startX)))
+      );
+      setMergeColWidths((prev) => (prev[col] === next ? prev : { ...prev, [col]: next }));
+    };
+    const onUp = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const traceGridCols = useMemo(
+    () =>
+      `${traceColWidths.seq}px ${traceColWidths.time}px ${traceColWidths.channel}px ${traceColWidths.dir}px ${traceColWidths.id}px ${traceColWidths.attr}px ${traceColWidths.len}px ${traceColWidths.data}px minmax(${traceColWidths.dbc}px, 1fr)`,
+    [traceColWidths]
+  );
+
+  const traceMinWidth = useMemo(
+    () =>
+      traceColWidths.seq +
+      traceColWidths.time +
+      traceColWidths.channel +
+      traceColWidths.dir +
+      traceColWidths.id +
+      traceColWidths.attr +
+      traceColWidths.len +
+      traceColWidths.data +
+      traceColWidths.dbc +
+      16,
+    [traceColWidths]
+  );
+
+  const mergeGridCols = useMemo(
+    () =>
+      `26px ${mergeColWidths.channel}px ${mergeColWidths.dir}px ${mergeColWidths.id}px ${mergeColWidths.attr}px ${mergeColWidths.len}px ${mergeColWidths.count}px ${mergeColWidths.period}px ${mergeColWidths.data}px minmax(${mergeColWidths.dbc}px, 1fr)`,
+    [mergeColWidths]
+  );
+
+  const mergeMinWidth = useMemo(
+    () =>
+      26 +
+      mergeColWidths.channel +
+      mergeColWidths.dir +
+      mergeColWidths.id +
+      mergeColWidths.attr +
+      mergeColWidths.len +
+      mergeColWidths.count +
+      mergeColWidths.period +
+      mergeColWidths.data +
+      mergeColWidths.dbc +
+      16,
+    [mergeColWidths]
+  );
+
+  const startResizeInspector = (e: React.MouseEvent) => {
+    e.preventDefault();
+    resizingRef.current = { startX: e.clientX, startW: inspectorWidth };
+    const onMove = (ev: MouseEvent) => {
+      if (!resizingRef.current) return;
+      const delta = resizingRef.current.startX - ev.clientX;
+      const next = Math.max(260, Math.min(760, resizingRef.current.startW + delta));
+      setInspectorWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      if (resizingRef.current) {
+        resizingRef.current = null;
+      }
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("can-monitor-trace-inspector-width", String(inspectorWidth));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [inspectorWidth]);
+
   const [totalRows, setTotalRows] = useState(0);
   const [totalUnfiltered, setTotalUnfiltered] = useState(0);
   const [windowStart, setWindowStart] = useState(0);
@@ -427,6 +723,198 @@ export function TracePanel() {
     document.addEventListener("mousedown", onDocDown);
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [cddOpen]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+
+  // Ctrl+G focuses the Go-to-Time input in offline mode
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "g" && isOffline) {
+        e.preventDefault();
+        jumpTimeRef.current?.focus();
+        jumpTimeRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOffline]);
+
+  const showToast = useCallback((msg: string) => {
+    setExportNotice(msg);
+    window.setTimeout(() => {
+      setExportNotice((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  }, []);
+
+  const handleJumpToTime = async () => {
+    if (!isTauriRuntime() || !isOffline) return;
+    const targetSec = parseOptionalSec(jumpTimeInput);
+    if (targetSec === null) {
+      setErrorMsg("请输入合法的跳转秒数（例如 12.5）");
+      return;
+    }
+    try {
+      const res = await canApi.jumpOfflineTime(targetSec, filter, offlineSort);
+      if (res.found && res.viewIndex !== null) {
+        if (res.seq !== null) {
+          setSelectedSeq(res.seq);
+          setSelectedSeqs(new Set([res.seq]));
+        }
+        virtualizer.scrollToIndex(res.viewIndex, { align: "center" });
+        showToast(`已定位至 #${res.seq ?? res.viewIndex + 1} (约 ${targetSec}s)`);
+      } else {
+        showToast("当前视图无报文");
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleTraceRowClick = (
+    e: React.MouseEvent,
+    row: TraceRowDto,
+    viewIndex: number
+  ) => {
+    setSelectedSeq(row.seq);
+    if (e.shiftKey && selectionAnchorIdx !== null) {
+      const lo = Math.min(selectionAnchorIdx, viewIndex);
+      const hi = Math.max(selectionAnchorIdx, viewIndex);
+      const next = new Set<number>();
+      for (let idx = lo; idx <= hi; idx++) {
+        const r = rows[idx - windowStart];
+        if (r) next.add(r.seq);
+      }
+      if (next.size === 0) next.add(row.seq);
+      setSelectedSeqs(next);
+    } else if (e.ctrlKey || e.metaKey) {
+      setSelectedSeqs((prev) => {
+        const next = new Set(prev);
+        if (next.has(row.seq)) next.delete(row.seq);
+        else next.add(row.seq);
+        return next;
+      });
+      setSelectionAnchorIdx(viewIndex);
+    } else {
+      setSelectedSeqs(new Set([row.seq]));
+      setSelectionAnchorIdx(viewIndex);
+    }
+  };
+
+  const handleTraceRowContextMenu = (
+    e: React.MouseEvent,
+    row: TraceRowDto,
+    viewIndex: number
+  ) => {
+    e.preventDefault();
+    if (!selectedSeqs.has(row.seq)) {
+      setSelectedSeq(row.seq);
+      setSelectedSeqs(new Set([row.seq]));
+      setSelectionAnchorIdx(viewIndex);
+    }
+    const menuW = 240;
+    const menuH = 380;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
+    setContextMenu({ x, y, row });
+  };
+
+  const copySelectedRowsAsCsv = (fallbackRow: TraceRowDto) => {
+    const targets = rows.filter((r) => selectedSeqs.has(r.seq));
+    const list = targets.length > 0 ? targets : [fallbackRow];
+    const sigNames: string[] = [];
+    const seen = new Set<string>();
+    for (const r of list) {
+      if (showDbc && r.decoded) {
+        for (const s of r.decoded.signals) {
+          if (!seen.has(s.name)) {
+            seen.add(s.name);
+            sigNames.push(s.name);
+          }
+        }
+      }
+    }
+    const header = [
+      "seq",
+      "time_s",
+      "channel",
+      "dir",
+      "id_hex",
+      "type",
+      "len",
+      "data_hex",
+      "message_or_uds",
+      ...sigNames,
+    ].map(csvCell);
+    const lines = [header.join(",")];
+    for (const r of list) {
+      const sigMap = new Map<string, string>();
+      if (showDbc && r.decoded) {
+        for (const s of r.decoded.signals) sigMap.set(s.name, s.formatted);
+      }
+      const kind = r.diagType
+        ? `UDS.${r.diagType}`
+        : r.isError
+          ? "ERR"
+          : r.tpKind
+            ? r.tpKind
+            : r.isFd
+              ? r.isBrs
+                ? "FD+BRS"
+                : "FD"
+              : "CAN";
+      const label = r.diagName ?? r.decoded?.messageName ?? "";
+      const rowCells = [
+        String(r.seq),
+        (r.timestampUs / 1_000_000).toFixed(6),
+        String(r.channel),
+        r.direction.toUpperCase(),
+        formatId(r.id, r.isExtended),
+        kind,
+        String(r.len),
+        r.tpFormatted ?? formatHexGrouped(r.data),
+        label,
+        ...sigNames.map((n) => sigMap.get(n) ?? ""),
+      ].map(csvCell);
+      lines.push(rowCells.join(","));
+    }
+    navigator.clipboard?.writeText(lines.join("\n")).catch(() => {});
+    showToast(`已复制 ${list.length} 行为 CSV${sigNames.length > 0 ? ` (含 ${sigNames.length} 个信号列)` : ""}`);
+  };
+
+  const sendRowToTxPanel = (row: TraceRowDto) => {
+    const payload = {
+      channel: row.channel,
+      id: row.id,
+      isExtended: row.isExtended,
+      isRemote: row.isRemote,
+      isFd: row.isFd || row.data.length > 8,
+      isBrs: row.isBrs,
+      data: row.data.slice(0, 64),
+    };
+    try {
+      sessionStorage.setItem("can-monitor-pending-tx", JSON.stringify(payload));
+    } catch {
+      // Ignore
+    }
+    window.dispatchEvent(new CustomEvent("can-monitor:prefill-tx", { detail: payload }));
+    if (isTauriRuntime()) {
+      emit("can-monitor:prefill-tx", payload).catch(() => {});
+    }
+    focusPanel("tx");
+    showToast(`已填充 ${formatId(row.id, row.isExtended)} 到报文发送中心`);
+  };
 
   const handleImportCdd = async () => {
     if (!isTauriRuntime() || cddBusy) return;
@@ -826,6 +1314,49 @@ export function TracePanel() {
     );
   };
 
+  const renderTraceHeaderCell = (
+    colKey: TraceColKey,
+    label: string,
+    sortCol?: OfflineSortCol,
+    extraCls = ""
+  ) => (
+    <div className={`relative flex min-w-0 items-center pr-2.5 select-none ${extraCls}`}>
+      <div className="min-w-0 flex-1 truncate">
+        {sortCol ? renderSortableHeader(label, sortCol, "max-w-full truncate") : label}
+      </div>
+      <span
+        onMouseDown={(e) => startResizeTraceCol(e, colKey)}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setTraceColWidths((prev) => ({ ...prev, [colKey]: TRACE_COL_DEFAULTS[colKey] }));
+        }}
+        title="左右拖拽调整列宽（双击恢复默认宽度）"
+        className="group/resizer absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center"
+      >
+        <span className="h-3.5 w-[2px] rounded-full bg-slate-400/50 transition-colors group-hover/resizer:bg-sky-500 dark:bg-slate-500/60" />
+      </span>
+    </div>
+  );
+
+  const renderMergeHeaderCell = (colKey: MergeColKey, label: string, extraCls = "") => (
+    <div className={`relative flex min-w-0 items-center pr-2.5 select-none ${extraCls}`}>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span
+        onMouseDown={(e) => startResizeMergeCol(e, colKey)}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setMergeColWidths((prev) => ({ ...prev, [colKey]: MERGE_COL_DEFAULTS[colKey] }));
+        }}
+        title="左右拖拽调整列宽（双击恢复默认宽度）"
+        className="group/resizer absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center"
+      >
+        <span className="h-3.5 w-[2px] rounded-full bg-slate-400/50 transition-colors group-hover/resizer:bg-sky-500 dark:bg-slate-500/60" />
+      </span>
+    </div>
+  );
+
   return (
     <div className="relative flex h-full flex-col bg-white text-xs text-slate-900 dark:bg-[#141923] dark:text-slate-100">
       {/* Drag-and-drop overlay */}
@@ -1167,7 +1698,7 @@ export function TracePanel() {
           className="w-40 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono-code text-xs uppercase text-slate-900 placeholder:text-slate-400 outline-none focus:border-sky-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
         />
 
-        {/* Offline relative time range filter */}
+        {/* Offline relative time range filter & Go to Time */}
         {isOffline && viewMode === "trace" && (
           <div className="flex items-center gap-1 font-mono-code text-[0.72rem]">
             <input
@@ -1187,6 +1718,21 @@ export function TracePanel() {
               className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-indigo-500 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
               title="相对结束时间（秒，闭区间）"
             />
+            <div className="relative ml-0.5 flex items-center">
+              <Clock className="pointer-events-none absolute left-1.5 h-3 w-3 text-indigo-500" />
+              <input
+                ref={jumpTimeRef}
+                type="text"
+                placeholder="跳至(s)"
+                value={jumpTimeInput}
+                onChange={(e) => setJumpTimeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleJumpToTime();
+                }}
+                className="w-20 rounded border border-indigo-400/60 bg-white py-0.5 pr-1.5 pl-5 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-indigo-500 dark:border-indigo-500/50 dark:bg-[#141923] dark:text-slate-100"
+                title="按相对时间（秒）定位最接近的报文 — 按 Enter 跳转 (Ctrl+G)"
+              />
+            </div>
           </div>
         )}
 
@@ -1276,6 +1822,20 @@ export function TracePanel() {
               ? `${totalRows.toLocaleString()} / ${totalUnfiltered.toLocaleString()}`
               : `${mergeRows.length} 组`}
           </span>
+
+          {viewMode === "trace" && selectedSeqs.size > 1 && (
+            <span className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono-code text-[0.7rem] font-semibold text-sky-800 dark:text-sky-200">
+              已选 {selectedSeqs.size}
+              <button
+                type="button"
+                onClick={() => setSelectedSeqs(selectedSeq !== null ? new Set([selectedSeq]) : new Set())}
+                className="hover:text-rose-500"
+                title="取消多选"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          )}
 
           {!isOffline && viewMode === "trace" && (
             <button
@@ -1424,50 +1984,90 @@ export function TracePanel() {
               清空
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setInspectorOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.75rem] font-medium ${
+              inspectorOpen
+                ? "bg-sky-600 text-white"
+                : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-200 dark:border-slate-600 dark:bg-[#253044] dark:text-slate-100 dark:hover:bg-slate-700"
+            }`}
+            title="显示 / 隐藏右侧位布局图与字节详情栏"
+          >
+            <PanelRight className="h-3 w-3" />
+            详情
+          </button>
         </div>
       </div>
 
-      {/* Table Header */}
-      {viewMode === "trace" ? (
-        <div className="grid grid-cols-[4.75rem_7.5rem_3.75rem_2.8rem_6.5rem_8.5rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
-          {renderSortableHeader("序号", "index")}
-          {renderSortableHeader(
-            tsMode === "rel"
-              ? "时间戳 (s.ms.us)"
-              : tsMode === "delta"
-                ? "增量 Δt"
-                : "UTC 时间",
-            "time"
-          )}
-          {renderSortableHeader("通道", "channel")}
-          {renderSortableHeader("方向", "dir")}
-          {renderSortableHeader("帧 ID (Hex)", "id")}
-          {renderSortableHeader("属性", "type")}
-          {renderSortableHeader("长度", "dlc", "justify-end pr-2")}
-          <span>数据 (Hex · 8B 分组)</span>
-          <span>{showDbc && dbcs.length > 0 ? "DBC 解码 / ASCII" : "ASCII"}</span>
-        </div>
-      ) : (
-        <div className="grid grid-cols-[1.6rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_4.8rem_6.2rem_1fr_11rem] items-center border-b border-slate-300 bg-slate-200/80 px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:border-slate-700 dark:bg-[#20293a] dark:text-slate-200">
-          <span />
-          <span>通道</span>
-          <span>方向</span>
-          <span>帧 ID (Hex)</span>
-          <span>属性</span>
-          <span className="pr-2 text-right">长度</span>
-          <span className="pr-2 text-right">计数</span>
-          <span className="pr-2 text-right">周期 Δt</span>
-          <span>最新数据 (变化字节高亮)</span>
-          <span>{showDbc && dbcs.length > 0 ? "DBC 报文 / ASCII" : "ASCII"}</span>
-        </div>
-      )}
+      {/* Main Left-Right Split: Trace/Merge Table (Left) + Bit Layout & Byte Inspector (Right) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Table Header (synced horizontally with body scroll) */}
+          <div
+            ref={headerScrollRef}
+            className="shrink-0 overflow-hidden border-b border-slate-300 bg-slate-200/80 dark:border-slate-700 dark:bg-[#20293a]"
+          >
+            {viewMode === "trace" ? (
+              <div
+                style={{ gridTemplateColumns: traceGridCols, minWidth: `${traceMinWidth}px` }}
+                className="grid items-center px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:text-slate-200"
+              >
+                {renderTraceHeaderCell("seq", "序号", "index")}
+                {renderTraceHeaderCell(
+                  "time",
+                  tsMode === "rel"
+                    ? "时间戳 (s.ms.us)"
+                    : tsMode === "delta"
+                      ? "增量 Δt"
+                      : "UTC 时间",
+                  "time"
+                )}
+                {renderTraceHeaderCell("channel", "通道", "channel")}
+                {renderTraceHeaderCell("dir", "方向", "dir")}
+                {renderTraceHeaderCell("id", "帧 ID (Hex)", "id")}
+                {renderTraceHeaderCell("attr", "属性", "type")}
+                {renderTraceHeaderCell("len", "长度", "dlc", "text-right")}
+                {renderTraceHeaderCell("data", "数据 (Hex · 8B 分组)")}
+                {renderTraceHeaderCell(
+                  "dbc",
+                  showDbc && dbcs.length > 0 ? "DBC 解码 / ASCII" : "ASCII"
+                )}
+              </div>
+            ) : (
+              <div
+                style={{ gridTemplateColumns: mergeGridCols, minWidth: `${mergeMinWidth}px` }}
+                className="grid items-center px-2 py-1 text-[0.75rem] font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <span />
+                {renderMergeHeaderCell("channel", "通道")}
+                {renderMergeHeaderCell("dir", "方向")}
+                {renderMergeHeaderCell("id", "帧 ID (Hex)")}
+                {renderMergeHeaderCell("attr", "属性")}
+                {renderMergeHeaderCell("len", "长度", "text-right")}
+                {renderMergeHeaderCell("count", "计数", "text-right")}
+                {renderMergeHeaderCell("period", "周期 Δt", "text-right")}
+                {renderMergeHeaderCell("data", "最新数据 (变化字节高亮)")}
+                {renderMergeHeaderCell(
+                  "dbc",
+                  showDbc && dbcs.length > 0 ? "DBC 报文 / ASCII" : "ASCII"
+                )}
+              </div>
+            )}
+          </div>
 
-      {/* Virtualized Body (Trace) / Collapsible Tree Body (Merge) */}
-      <div
-        ref={scrollRef}
-        onWheel={handleUserWheel}
-        className="relative flex-1 overflow-auto font-mono-code text-[0.8125rem]"
-      >
+          {/* Virtualized Body (Trace) / Collapsible Tree Body (Merge) */}
+          <div
+            ref={scrollRef}
+            onWheel={handleUserWheel}
+            onScroll={(e) => {
+              if (headerScrollRef.current) {
+                headerScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+              }
+            }}
+            className="relative flex-1 overflow-auto font-mono-code text-[0.8125rem]"
+          >
         {(viewMode === "trace" ? totalRows : mergeRows.length) === 0 ? (
           <div className="flex h-full items-center justify-center text-slate-600 dark:text-slate-300">
             {isOffline
@@ -1477,7 +2077,13 @@ export function TracePanel() {
                 : "请在左侧连接设备并启动通道，或点击「导入日志」/ 拖拽 .blf .asc .csv .zlog 文件查看"}
           </div>
         ) : viewMode === "trace" ? (
-          <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
+          <div
+            style={{
+              height: `${virtualizer.getTotalSize()}px`,
+              minWidth: `${traceMinWidth}px`,
+              position: "relative",
+            }}
+          >
             {virtualItems.map((vItem) => {
               const row = rows[vItem.index - windowStart];
               if (!row) {
@@ -1498,29 +2104,33 @@ export function TracePanel() {
                   </div>
                 );
               }
-              const isSelected = row.seq === selectedSeq;
+              const isSelected = row.seq === selectedSeq || selectedSeqs.has(row.seq);
               const hl = isHighlighted(row.id, row.isExtended, row.data);
               const dec = showDbc ? row.decoded : null;
               const isUdsRow = !!row.diagType;
+              const customColorCls = rowColorClass(rowColors.get(row.seq) ?? idColors.get(row.id));
               const rowBg = isSelected
-                ? "bg-sky-500/25"
-                : row.isError
-                  ? "bg-rose-500/12 hover:bg-rose-500/20"
-                  : row.diagType === "neg"
-                    ? "bg-rose-500/15 hover:bg-rose-500/25"
-                    : row.diagType === "pos"
-                      ? "bg-emerald-500/12 hover:bg-emerald-500/20"
-                      : row.diagType === "req"
-                        ? "bg-cyan-500/12 hover:bg-cyan-500/20"
-                        : hl
-                          ? "bg-amber-400/20 dark:bg-amber-500/20"
-                          : vItem.index % 2 === 0
-                            ? "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70"
-                            : "bg-slate-50 hover:bg-slate-100 dark:bg-[#19202d] dark:hover:bg-slate-800/70";
+                ? "bg-sky-500/25 ring-1 ring-inset ring-sky-500/40"
+                : customColorCls
+                  ? customColorCls
+                  : row.isError
+                    ? "bg-rose-500/12 hover:bg-rose-500/20"
+                    : row.diagType === "neg"
+                      ? "bg-rose-500/15 hover:bg-rose-500/25"
+                      : row.diagType === "pos"
+                        ? "bg-emerald-500/12 hover:bg-emerald-500/20"
+                        : row.diagType === "req"
+                          ? "bg-cyan-500/12 hover:bg-cyan-500/20"
+                          : hl
+                            ? "bg-amber-400/20 dark:bg-amber-500/20"
+                            : vItem.index % 2 === 0
+                              ? "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                              : "bg-slate-50 hover:bg-slate-100 dark:bg-[#19202d] dark:hover:bg-slate-800/70";
               return (
                 <div
                   key={vItem.key}
-                  onClick={() => setSelectedSeq(row.seq)}
+                  onClick={(e) => handleTraceRowClick(e, row, vItem.index)}
+                  onContextMenu={(e) => handleTraceRowContextMenu(e, row, vItem.index)}
                   style={{
                     position: "absolute",
                     top: 0,
@@ -1528,12 +2138,13 @@ export function TracePanel() {
                     width: "100%",
                     height: `${rowHeight}px`,
                     transform: `translateY(${vItem.start}px)`,
+                    gridTemplateColumns: traceGridCols,
                   }}
-                  className={`grid cursor-pointer grid-cols-[4.75rem_7.5rem_3.75rem_2.8rem_6.5rem_8.5rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${rowBg}`}
+                  className={`grid cursor-pointer items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${rowBg}`}
                 >
-                  <span className="text-slate-600 dark:text-slate-300">{row.seq}</span>
+                  <span className="truncate pr-1 text-slate-600 dark:text-slate-300">{row.seq}</span>
                   <span
-                    className="text-slate-700 dark:text-slate-200"
+                    className="truncate pr-1 text-slate-700 dark:text-slate-200"
                     title={row.utcMs != null ? formatUtcFull(row.utcMs) : undefined}
                   >
                     {tsMode === "utc" && row.utcMs != null
@@ -1544,7 +2155,7 @@ export function TracePanel() {
                           : formatDelta(row.deltaUs)
                         : formatTimestamp(row.timestampUs)}
                   </span>
-                  <span>
+                  <span className="truncate pr-1">
                     <span
                       className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${channelBadgeClass(
                         row.channel
@@ -1554,7 +2165,7 @@ export function TracePanel() {
                     </span>
                   </span>
                   <span
-                    className={`font-semibold ${
+                    className={`truncate pr-1 font-semibold ${
                       row.isError
                         ? "text-rose-600 dark:text-rose-400"
                         : isUdsRow
@@ -1570,10 +2181,10 @@ export function TracePanel() {
                   >
                     {row.isError ? "ERR" : isUdsRow ? "UDS" : row.direction.toUpperCase()}
                   </span>
-                  <span className="font-semibold text-slate-950 dark:text-white">
+                  <span className="truncate pr-1 font-semibold text-slate-950 dark:text-white">
                     {formatId(row.id, row.isExtended)}
                   </span>
-                  <span className="flex items-center gap-1 text-[0.6875rem]">
+                  <span className="flex min-w-0 items-center gap-1 overflow-hidden pr-1 text-[0.6875rem]">
                     {isUdsRow ? (
                       <>
                         <span
@@ -1636,10 +2247,10 @@ export function TracePanel() {
                       </>
                     )}
                   </span>
-                  <span className="pr-2 text-right text-slate-700 dark:text-slate-200">
+                  <span className="truncate pr-2 text-right text-slate-700 dark:text-slate-200">
                     {row.len}
                   </span>
-                  <span className="truncate whitespace-pre text-slate-900 dark:text-slate-100">
+                  <span className="truncate pr-2 whitespace-pre text-slate-900 dark:text-slate-100">
                     {row.tpFormatted ?? formatHexGrouped(row.data)}
                   </span>
                   <span
@@ -1694,7 +2305,7 @@ export function TracePanel() {
             })}
           </div>
         ) : (
-          <div>
+          <div style={{ minWidth: `${mergeMinWidth}px` }}>
             {mergeRows.map((row, idx) => {
               const isSelected = row.key === selectedMergeKey;
               const hl = isHighlighted(row.id, row.isExtended, row.data);
@@ -1705,7 +2316,8 @@ export function TracePanel() {
                 <div key={row.key}>
                   <div
                     onClick={() => setSelectedMergeKey(row.key)}
-                    className={`grid min-h-[var(--trace-row-height)] cursor-pointer grid-cols-[1.6rem_3.75rem_2.8rem_6.5rem_7.8rem_2.8rem_4.8rem_6.2rem_1fr_11rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
+                    style={{ gridTemplateColumns: mergeGridCols }}
+                    className={`grid min-h-[var(--trace-row-height)] cursor-pointer items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
                       isSelected
                         ? "bg-sky-500/25"
                         : hl
@@ -1734,7 +2346,7 @@ export function TracePanel() {
                         </button>
                       ) : null}
                     </span>
-                    <span>
+                    <span className="truncate pr-1">
                       <span
                         className={`inline-block rounded px-1.5 py-0 text-[0.6875rem] font-bold ${channelBadgeClass(
                           row.channel
@@ -1744,7 +2356,7 @@ export function TracePanel() {
                       </span>
                     </span>
                     <span
-                      className={`font-semibold ${
+                      className={`truncate pr-1 font-semibold ${
                         row.direction === "Tx"
                           ? "text-amber-700 dark:text-amber-300"
                           : "text-sky-700 dark:text-sky-300"
@@ -1752,10 +2364,10 @@ export function TracePanel() {
                     >
                       {row.direction.toUpperCase()}
                     </span>
-                    <span className="font-semibold text-slate-950 dark:text-white">
+                    <span className="truncate pr-1 font-semibold text-slate-950 dark:text-white">
                       {formatId(row.id, row.isExtended)}
                     </span>
-                    <span className="flex items-center gap-1 text-[0.6875rem]">
+                    <span className="flex min-w-0 items-center gap-1 overflow-hidden pr-1 text-[0.6875rem]">
                       <span
                         className={`rounded px-1 font-medium ${
                           row.isFd
@@ -1774,19 +2386,19 @@ export function TracePanel() {
                         {row.isExtended ? "EXT" : "STD"}
                       </span>
                     </span>
-                    <span className="pr-2 text-right text-slate-700 dark:text-slate-200">
+                    <span className="truncate pr-2 text-right text-slate-700 dark:text-slate-200">
                       {row.len}
                     </span>
-                    <span className="pr-2 text-right font-semibold text-sky-700 dark:text-sky-300">
+                    <span className="truncate pr-2 text-right font-semibold text-sky-700 dark:text-sky-300">
                       {row.count.toLocaleString()}
                     </span>
                     <span
-                      className="pr-2 text-right text-slate-700 dark:text-slate-200"
+                      className="truncate pr-2 text-right text-slate-700 dark:text-slate-200"
                       title={`Min: ${(row.minPeriodUs / 1000).toFixed(2)} ms / Max: ${(row.maxPeriodUs / 1000).toFixed(2)} ms`}
                     >
                       {row.periodUs > 0 ? `${(row.periodUs / 1000).toFixed(2)} ms` : "-"}
                     </span>
-                    <span className="flex items-center overflow-hidden whitespace-nowrap">
+                    <span className="flex min-w-0 items-center overflow-hidden pr-2 whitespace-nowrap">
                       {row.data.map((b, bIdx) => {
                         const flashedAt = flashArr ? flashArr[bIdx] : 0;
                         const isFresh = flashedAt > 0 && renderNow - flashedAt < CHANGE_FLASH_MS;
@@ -1888,95 +2500,223 @@ export function TracePanel() {
             })}
           </div>
         )}
+          </div>
+        </div>
+
+        {/* Draggable Splitter + Right-Side 8-bit Signal Bit Layout Grid & Byte Inspector */}
+        {inspectorOpen && (
+          <>
+            <div
+              onMouseDown={startResizeInspector}
+              className="w-1.5 shrink-0 cursor-col-resize border-l border-slate-300 bg-slate-200/60 transition-colors hover:bg-sky-500/50 dark:border-slate-700 dark:bg-slate-800/80 dark:hover:bg-sky-500/60"
+              title="左右拖拽调整详情栏宽度"
+            />
+            <div style={{ width: `${inspectorWidth}px` }} className="h-full shrink-0 overflow-hidden">
+              <FrameDetailInspector
+                item={viewMode === "trace" ? selectedTraceRow : selectedMergeRow}
+                showDbc={showDbc}
+                isOffline={isOffline}
+                onPlotSignal={handlePlotSignal}
+                onCopyText={(label) => showToast(`已复制${label}`)}
+                onClose={() => setInspectorOpen(false)}
+              />
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Selected Frame Full-Payload & DBC Signal Inspector */}
-      {(() => {
-        const sel = viewMode === "trace" ? selectedTraceRow : selectedMergeRow;
-        if (!sel) return null;
-        const dec = showDbc ? sel.decoded : null;
-        return (
-          <div className="border-t border-slate-300 bg-slate-100 px-2.5 py-1.5 font-mono-code text-[0.75rem] dark:border-slate-700 dark:bg-[#1b2230]">
-            <div className="flex items-center gap-3">
-              <span className="font-semibold text-sky-700 dark:text-sky-300">
-                {"seq" in sel ? `#${sel.seq} ` : ""}
-                CAN{sel.channel} {formatId(sel.id, sel.isExtended)} [{sel.len}B]
-                {"count" in sel
-                  ? ` × ${sel.count} (Min ${(sel.minPeriodUs / 1000).toFixed(2)}ms / Max ${(sel.maxPeriodUs / 1000).toFixed(2)}ms)`
-                  : ""}
-              </span>
-              {"utcMs" in sel && sel.utcMs != null && (
-                <span className="text-[0.72rem] text-slate-600 dark:text-slate-300">
-                  {formatUtcFull(sel.utcMs)}
-                </span>
-              )}
-              {"diagType" in sel && sel.diagType && (
-                <span className="rounded bg-cyan-500/20 px-1.5 py-0 font-sans text-[0.6875rem] font-semibold text-cyan-800 dark:text-cyan-200">
-                  UDS.{sel.diagType} · {sel.diagName} · {sel.diagSrc}→{sel.diagDst} (#{sel.diagConn})
-                </span>
-              )}
-              {"tpKind" in sel && sel.tpKind && (
-                <span className="rounded bg-indigo-500/20 px-1.5 py-0 font-sans text-[0.6875rem] font-semibold text-indigo-800 dark:text-indigo-200">
-                  ISO-TP {sel.tpKind} · {sel.diagSrc}→{sel.diagDst} (#{sel.diagConn})
-                </span>
-              )}
-              {dec && (
-                <span className="rounded bg-teal-500/20 px-1.5 py-0 text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
-                  {dec.messageName} · {dec.dbName}
-                </span>
-              )}
-              <span className="flex-1 select-text truncate text-slate-900 dark:text-slate-100">
-                {"tpFormatted" in sel && sel.tpFormatted
-                  ? sel.tpFormatted
-                  : formatHexGrouped(sel.data)}
-              </span>
-            </div>
-            {"diagType" in sel && sel.diagType && sel.data.length > 0 && (
-              <div className="mt-1 flex items-center gap-3 border-t border-slate-300/70 pt-1 text-[0.72rem] text-slate-700 dark:border-slate-700 dark:text-slate-300">
-                <span className="font-sans font-semibold">服务: {sel.diagService}</span>
-                <span>Diag ID: {sel.diagId}</span>
-                <span className="flex-1 select-text truncate">
-                  ASCII: {formatAscii(sel.data)}
-                </span>
-              </div>
-            )}
-            {dec && dec.signals.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-slate-300/70 pt-1.5 dark:border-slate-700">
-                {dec.signals.map((sig) => (
-                  <div
-                    key={sig.name}
-                    className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-0.5 text-[0.75rem] dark:border-slate-600 dark:bg-[#141923]"
-                  >
-                    <span className="font-sans font-semibold text-teal-800 dark:text-teal-300">
-                      {sig.name}:
-                    </span>
-                    <span className="font-semibold text-slate-950 dark:text-white">
-                      {sig.formatted}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handlePlotSignal(
-                          sel.id,
-                          sel.isExtended,
-                          sel.channel,
-                          dec,
-                          sig.name,
-                          sig.unit
-                        )
-                      }
-                      className="rounded bg-sky-500/20 px-1 py-0 text-[0.6875rem] text-sky-700 hover:bg-sky-600 hover:text-white dark:text-sky-300"
-                      title={isOffline ? "从离线日志提取整段波形" : "加入实时曲线"}
-                    >
-                      +曲线
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+      {/* Row Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="fixed z-50 w-60 rounded-md border border-slate-300 bg-white py-1 text-xs text-slate-900 shadow-2xl dark:border-slate-600 dark:bg-[#1b2230] dark:text-slate-100"
+        >
+          <div className="border-b border-slate-200 px-2.5 py-1 font-mono-code text-[0.7rem] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+            #{contextMenu.row.seq} · CAN{contextMenu.row.channel} ·{" "}
+            {formatId(contextMenu.row.id, contextMenu.row.isExtended)}
+            {selectedSeqs.size > 1 ? ` (已选 ${selectedSeqs.size} 行)` : ""}
           </div>
-        );
-      })()}
+
+          <button
+            type="button"
+            onClick={() => {
+              setIdQuery(formatId(contextMenu.row.id, contextMenu.row.isExtended));
+              setIdExclude(false);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-sky-500/15"
+          >
+            <Filter className="h-3.5 w-3.5 text-sky-500" />
+            仅看此 ID ({formatId(contextMenu.row.id, contextMenu.row.isExtended)})
+          </button>
+
+          {isOffline && (
+            <button
+              type="button"
+              onClick={() => {
+                setIdQuery(
+                  `${contextMenu.row.id.toString(16).toUpperCase()}@${contextMenu.row.channel}`
+                );
+                setIdExclude(false);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-sky-500/15"
+            >
+              <Filter className="h-3.5 w-3.5 text-indigo-500" />
+              仅看 {contextMenu.row.id.toString(16).toUpperCase()}@CAN{contextMenu.row.channel}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const tok = formatId(contextMenu.row.id, contextMenu.row.isExtended);
+              setIdQuery((prev) => {
+                const trimmed = prev.trim();
+                if (!trimmed || !idExclude) return tok;
+                return trimmed.includes(tok) ? trimmed : `${trimmed}, ${tok}`;
+              });
+              setIdExclude(true);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-rose-500/15"
+          >
+            <Filter className="h-3.5 w-3.5 text-rose-500" />
+            排除此 ID（加入黑名单）
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setHighlightQuery(formatId(contextMenu.row.id, contextMenu.row.isExtended));
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-amber-500/15"
+          >
+            <Highlighter className="h-3.5 w-3.5 text-amber-500" />
+            高亮 / 查找此 ID
+          </button>
+
+          <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
+          {/* Colorize selected rows or all rows with same ID */}
+          <div className="px-2.5 py-1">
+            <div className="mb-1 flex items-center gap-1.5 text-[0.7rem] text-slate-600 dark:text-slate-300">
+              <Palette className="h-3 w-3 text-violet-500" />
+              标记此 ID 颜色 / 选中行颜色
+            </div>
+            <div className="flex items-center gap-1.5">
+              {ROW_COLOR_TAGS.map((tag) => (
+                <button
+                  key={tag.id}
+                  type="button"
+                  title={`用${tag.label}标记所有 ID=${formatId(contextMenu.row.id, contextMenu.row.isExtended)} 报文（Shift+点击仅标记选中行）`}
+                  onClick={(e) => {
+                    if (e.shiftKey) {
+                      setRowColors((prev) => {
+                        const next = new Map(prev);
+                        const targets =
+                          selectedSeqs.size > 0 ? Array.from(selectedSeqs) : [contextMenu.row.seq];
+                        for (const s of targets) next.set(s, tag.id);
+                        return next;
+                      });
+                    } else {
+                      setIdColors((prev) => {
+                        const next = new Map(prev);
+                        next.set(contextMenu.row.id, tag.id);
+                        return next;
+                      });
+                    }
+                    setContextMenu(null);
+                  }}
+                  className={`h-4 w-4 rounded-full ${tag.swatch} ring-1 ring-black/20 transition hover:scale-110`}
+                />
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setIdColors((prev) => {
+                    const next = new Map(prev);
+                    next.delete(contextMenu.row.id);
+                    return next;
+                  });
+                  setRowColors((prev) => {
+                    const next = new Map(prev);
+                    const targets =
+                      selectedSeqs.size > 0 ? Array.from(selectedSeqs) : [contextMenu.row.seq];
+                    for (const s of targets) next.delete(s);
+                    return next;
+                  });
+                  setContextMenu(null);
+                }}
+                className="ml-auto rounded border border-slate-300 px-1.5 py-0 text-[0.6875rem] text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                清除
+              </button>
+            </div>
+          </div>
+
+          <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
+          <button
+            type="button"
+            onClick={() => {
+              const idStr = formatId(contextMenu.row.id, contextMenu.row.isExtended);
+              navigator.clipboard?.writeText(idStr).catch(() => {});
+              showToast(`已复制 ID: ${idStr}`);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-700"
+          >
+            <Copy className="h-3.5 w-3.5 text-slate-500" />
+            复制帧 ID
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const hex = formatHexGrouped(contextMenu.row.data);
+              navigator.clipboard?.writeText(hex).catch(() => {});
+              showToast("已复制载荷 Hex");
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-700"
+          >
+            <Copy className="h-3.5 w-3.5 text-slate-500" />
+            复制载荷 (Hex)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              copySelectedRowsAsCsv(contextMenu.row);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-700"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            复制选中行为 CSV{dbcs.length > 0 && showDbc ? " (含 DBC 信号)" : ""}
+          </button>
+
+          {!contextMenu.row.isError && !contextMenu.row.diagType && (
+            <>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+              <button
+                type="button"
+                onClick={() => {
+                  sendRowToTxPanel(contextMenu.row);
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left font-medium text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+              >
+                <Send className="h-3.5 w-3.5 text-amber-500" />
+                发送到报文发送中心 (Tx)
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

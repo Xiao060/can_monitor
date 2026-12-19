@@ -1113,6 +1113,73 @@ impl OfflineLogStore {
         }
     }
 
+    /// Finds the row in the current filtered+sorted view whose relative timestamp is closest
+    /// to `target_sec` (O(log N) binary search when time-ordered, O(N) scan otherwise).
+    pub fn jump_to_time(
+        &self,
+        target_sec: f64,
+        filter: &TraceFilter,
+        sort: OfflineSort,
+    ) -> OfflineSearchResultDto {
+        if !target_sec.is_finite() {
+            return OfflineSearchResultDto {
+                found: false,
+                view_index: None,
+                seq: None,
+                ordinal: 0,
+                total_matches: 0,
+            };
+        }
+        let target_ns = self
+            .frames
+            .base_ns()
+            .saturating_add((target_sec * 1e9).round() as i64);
+        let mut cache = self.cache.lock().unwrap();
+        let view = self.ensure_view(&mut cache, filter, sort);
+        let n = view.len();
+        if n == 0 {
+            return OfflineSearchResultDto {
+                found: false,
+                view_index: None,
+                seq: None,
+                ordinal: 0,
+                total_matches: 0,
+            };
+        }
+
+        let best_pos = if sort.col == OfflineSortCol::Time && !sort.desc {
+            let p = view.partition_point(|&idx| self.frames.ts_ns[idx as usize] < target_ns);
+            if p == 0 {
+                0
+            } else if p >= n {
+                n - 1
+            } else {
+                let d_prev = self.frames.ts_ns[view[p - 1] as usize].abs_diff(target_ns);
+                let d_cur = self.frames.ts_ns[view[p] as usize].abs_diff(target_ns);
+                if d_prev <= d_cur { p - 1 } else { p }
+            }
+        } else {
+            let mut best_i = 0usize;
+            let mut best_diff = u64::MAX;
+            for (vp, &row_idx) in view.iter().enumerate() {
+                let diff = self.frames.ts_ns[row_idx as usize].abs_diff(target_ns);
+                if diff < best_diff {
+                    best_diff = diff;
+                    best_i = vp;
+                }
+            }
+            best_i
+        };
+
+        OfflineSearchResultDto {
+            found: true,
+            view_index: Some(best_pos),
+            seq: Some(view[best_pos] as u64 + 1),
+            ordinal: best_pos + 1,
+            total_matches: n,
+        }
+    }
+
     /// Scans matching non-error frames directly from columnar arrays with zero per-frame alloc.
     pub fn for_each_matching_frame<F>(
         &self,
@@ -1384,6 +1451,12 @@ mod tests {
         assert_eq!(r.view_index, Some(2));
         assert_eq!(r.ordinal, 1);
         assert_eq!(r.total_matches, 1);
+
+        // Jump to closest relative time (2.1s -> closest is 2.0s at seq 2)
+        let j = s.jump_to_time(2.1, &TraceFilter::default(), OfflineSort::default());
+        assert!(j.found);
+        assert_eq!(j.view_index, Some(1));
+        assert_eq!(j.seq, Some(2));
     }
 
     #[test]

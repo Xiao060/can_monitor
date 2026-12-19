@@ -155,6 +155,8 @@ export const canApi = {
       filter,
       sort,
     }),
+  jumpOfflineTime: (targetSec: number, filter: TraceFilter, sort: OfflineSort) =>
+    call<OfflineSearchResultDto>("jump_offline_time", { targetSec, filter, sort }),
   plotOfflineSeries: (def: PlotSeriesDef) =>
     call<PlotSeriesDef[]>("plot_offline_series", { def }),
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { Download, Plus, Repeat, Send, Shuffle, Trash2, Upload, Zap } from "lucide-react";
 import { canApi, isTauriRuntime } from "../api/canApi";
 import { useWorkbench } from "../context/WorkbenchContext";
@@ -82,6 +83,71 @@ export function TxPanel() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const running = status?.running ?? false;
+
+  // Apply prefilled frame from TracePanel right-click ("发送到报文发送中心")
+  const applyPrefill = useCallback(
+    (p: {
+      channel: number;
+      id: number;
+      isExtended: boolean;
+      isRemote: boolean;
+      isFd: boolean;
+      isBrs: boolean;
+      data: number[];
+    }) => {
+      setTab("quick");
+      setChannel(Math.max(0, Math.min(3, p.channel)));
+      setIsExtended(p.isExtended);
+      setIdHex(
+        p.isExtended
+          ? p.id.toString(16).toUpperCase().padStart(8, "0")
+          : p.id.toString(16).toUpperCase().padStart(3, "0")
+      );
+      setIsRemote(p.isRemote);
+      const rawLen = Math.min(64, p.data.length);
+      const validLen =
+        CANFD_VALID_LENS.find((v) => v >= rawLen) ?? 64;
+      setLen(validLen);
+      const fd = p.isFd || validLen > 8;
+      setIsFd(fd);
+      setIsBrs(fd && p.isBrs);
+      const padded = p.data.slice(0, validLen);
+      while (padded.length < validLen) padded.push(0);
+      setHexData(bytesToHex(padded));
+    },
+    []
+  );
+
+  useEffect(() => {
+    try {
+      const pending = sessionStorage.getItem("can-monitor-pending-tx");
+      if (pending) {
+        sessionStorage.removeItem("can-monitor-pending-tx");
+        applyPrefill(JSON.parse(pending));
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+
+    const onLocal = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail) applyPrefill(detail);
+    };
+    window.addEventListener("can-monitor:prefill-tx", onLocal);
+
+    let unlisten: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      listen<Parameters<typeof applyPrefill>[0]>("can-monitor:prefill-tx", (ev) => {
+        if (ev.payload) applyPrefill(ev.payload);
+      }).then((fn) => {
+        unlisten = fn;
+      });
+    }
+    return () => {
+      window.removeEventListener("can-monitor:prefill-tx", onLocal);
+      unlisten?.();
+    };
+  }, [applyPrefill]);
 
   // Poll trigger hit counts smoothly when trigger tab is visible
   useEffect(() => {
