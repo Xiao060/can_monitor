@@ -1,6 +1,6 @@
 # Maintainer: CAN Monitor Contributors
 pkgname=can_monitor
-pkgver=1.1.0
+pkgver=1.1.1
 pkgrel=1
 pkgdesc="Cross-platform multi-hardware CAN / CAN-FD desktop workbench (TSMaster / H7-TOOL / PCAN / SocketCAN / ZQWL + UDS/CANopen/J1939)"
 arch=('x86_64')

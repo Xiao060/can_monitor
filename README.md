@@ -1,4 +1,4 @@
-# CAN Monitor (`v1.1.0`)
+# CAN Monitor (`v1.1.1`)
 
 面向多品牌 CAN / CAN-FD 分析仪的跨平台高性能桌面上位机，原生支持 **同星智能 TOSUN TSMaster**（TC1011/TC1014/TC1016/TC1026/TC1034 等 1/2/4 通道 CAN/CAN-FD 硬件）、**安富莱 Armfly H7-TOOL**（均内置纯 Rust 原生 USB HID 驱动，零外部库开箱即用）、**PEAK-System PCAN-USB / PCAN-USB FD**、任意 **Linux SocketCAN** 设备以及 **智嵌物联 ZQWL-UCANFD** 系列分析仪。采用 **Rust + Tauri v2 + React 19 + dockview + uPlot** 架构，原生支持 **Linux** 与 **Windows**，功能全面对标 ZCANPRO，集成高速 **BLF / ASC / CSV / ZLOG** 离线日志分析、**DBC / AUTOSAR ARXML / CDD** 解析以及 **UDS（全部 27 项服务）/ CANopen / SAE J1939** 三大高层协议。
 

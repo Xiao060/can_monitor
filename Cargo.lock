@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "can_monitor"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "can_monitor_core",
  "can_monitor_dbc",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "can_monitor_cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "can_monitor_core",
  "can_monitor_driver",
@@ -330,21 +330,21 @@ dependencies = [
 
 [[package]]
 name = "can_monitor_core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "can_monitor_dbc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "can_monitor_driver"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "can_monitor_core",
  "can_monitor_dbc",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "can_monitor_log"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "can_monitor_core",
  "flate2",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "can_monitor_proto"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "can_monitor_core",
  "serde",
