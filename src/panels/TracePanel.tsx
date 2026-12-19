@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronUp,
   Database,
+  Download,
   Filter,
   Highlighter,
   Layers,
@@ -22,6 +23,7 @@ import type {
   DecodedMessageDto,
   FrameDirection,
   FrameKindFilter,
+  LogFormat,
   MergeRowDto,
   TraceFilter,
   TraceRowDto,
@@ -77,6 +79,7 @@ export function TracePanel() {
     quickAddDbcPlot,
     focusPanel,
     fontScale,
+    setErrorMsg,
   } = useWorkbench();
 
   const rowHeight = Math.round(BASE_ROW_HEIGHT * fontScale);
@@ -107,6 +110,14 @@ export function TracePanel() {
   const prevEpochsRef = useRef<Map<string, number[]>>(new Map());
   const flashTimesRef = useRef<Map<string, number[]>>(new Map());
 
+  // Export popover state
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFilteredOnly, setExportFilteredOnly] = useState(true);
+  const [exportIncludeDbc, setExportIncludeDbc] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inflightRef = useRef(false);
 
@@ -132,6 +143,46 @@ export function TracePanel() {
   useEffect(() => {
     virtualizer.measure();
   }, [rowHeight, virtualizer]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [exportOpen]);
+
+  const hasActiveFilter =
+    chFilter !== null ||
+    dirFilter !== null ||
+    kindFilter !== "All" ||
+    idQuery.trim().length > 0 ||
+    dataPattern.trim().length > 0;
+  const storedTotal = Math.max(totalUnfiltered, status?.totalStored ?? 0);
+
+  const handleExportTrace = async (fmt: LogFormat) => {
+    if (!isTauriRuntime() || exporting) return;
+    setExporting(true);
+    setExportOpen(false);
+    try {
+      const res = await canApi.exportTraceDialog(
+        fmt,
+        exportFilteredOnly && hasActiveFilter ? filter : null,
+        exportIncludeDbc && dbcs.length > 0,
+      );
+      if (res) {
+        setExportNotice(`已导出 ${res.framesWritten.toLocaleString()} 帧 (.${res.format})`);
+        window.setTimeout(() => setExportNotice(null), 4000);
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const toggleMergeExpand = (key: string) => {
     setExpandedMergeKeys((prev) => {
@@ -505,6 +556,90 @@ export function TracePanel() {
             {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
             {paused ? "继续" : "暂停"}
           </button>
+
+          {exportNotice && (
+            <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[0.72rem] font-medium text-emerald-700 dark:text-emerald-300">
+              {exportNotice}
+            </span>
+          )}
+
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={exporting || storedTotal === 0}
+              onClick={() => setExportOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border border-emerald-500/50 bg-emerald-500/10 px-2 py-0.5 text-[0.75rem] font-medium text-emerald-800 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-emerald-300"
+              title="将当前已抓取的监控报文导出为 .asc / .csv / .zlog"
+            >
+              <Download className="h-3 w-3" />
+              {exporting ? "导出中..." : "导出"}
+            </button>
+            {exportOpen && (
+              <div className="absolute right-0 top-full z-40 mt-1 w-56 rounded-md border border-slate-300 bg-white p-2 text-xs shadow-lg dark:border-slate-600 dark:bg-[#1b2230]">
+                <div className="mb-1.5 border-b border-slate-200 pb-1.5 dark:border-slate-700">
+                  <div className="mb-1 text-[0.72rem] font-semibold text-slate-600 dark:text-slate-300">
+                    导出当前监控缓存
+                  </div>
+                  {hasActiveFilter && (
+                    <label className="flex cursor-pointer items-center gap-1.5 py-0.5 text-[0.75rem] text-slate-700 dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={exportFilteredOnly}
+                        onChange={(e) => setExportFilteredOnly(e.target.checked)}
+                        className="accent-sky-500"
+                      />
+                      <span>
+                        仅导出当前过滤（{totalRows.toLocaleString()} / {storedTotal.toLocaleString()}）
+                      </span>
+                    </label>
+                  )}
+                  {dbcs.length > 0 && (
+                    <label className="flex cursor-pointer items-center gap-1.5 py-0.5 text-[0.75rem] text-slate-700 dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeDbc}
+                        onChange={(e) => setExportIncludeDbc(e.target.checked)}
+                        className="accent-teal-500"
+                      />
+                      <span>CSV 附带 DBC 解码列</span>
+                    </label>
+                  )}
+                </div>
+                <div className="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleExportTrace("asc")}
+                    className="flex items-center justify-between rounded px-2 py-1 text-left text-slate-800 hover:bg-sky-500/15 hover:text-sky-700 dark:text-slate-100 dark:hover:text-sky-300"
+                  >
+                    <span>Vector ASCII</span>
+                    <span className="font-mono-code text-[0.7rem] text-slate-500 dark:text-slate-400">
+                      .asc
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportTrace("csv")}
+                    className="flex items-center justify-between rounded px-2 py-1 text-left text-slate-800 hover:bg-sky-500/15 hover:text-sky-700 dark:text-slate-100 dark:hover:text-sky-300"
+                  >
+                    <span>通用表格{dbcs.length > 0 && exportIncludeDbc ? " (含DBC)" : ""}</span>
+                    <span className="font-mono-code text-[0.7rem] text-slate-500 dark:text-slate-400">
+                      .csv
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportTrace("zlog")}
+                    className="flex items-center justify-between rounded px-2 py-1 text-left text-slate-800 hover:bg-sky-500/15 hover:text-sky-700 dark:text-slate-100 dark:hover:text-sky-300"
+                  >
+                    <span>高速二进制日志</span>
+                    <span className="font-mono-code text-[0.7rem] text-slate-500 dark:text-slate-400">
+                      .zlog
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

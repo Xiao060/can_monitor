@@ -17,7 +17,7 @@ use can_monitor_driver::{
     RelayConfigDto, ReplayEngine, ReplayStatusDto, SendFrameRequest, SessionReader,
     SessionStatusDto, StartChannelsRequest, StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
 };
-use can_monitor_log::{LogFormat, RecorderStatusDto};
+use can_monitor_log::{ExportTraceResult, LogFormat, RecorderStatusDto, export_frames_to_file};
 use can_monitor_proto::canopen::{
     CanOpenSnapshotDto, EdsSummaryDto, SdoResultDto, build_nmt_frame, build_sync_frame,
 };
@@ -916,6 +916,76 @@ async fn pick_and_load_replay(
 }
 
 #[tauri::command]
+async fn export_trace_dialog(
+    state: State<'_, AppState>,
+    format: LogFormat,
+    filter: Option<TraceFilter>,
+    include_dbc: Option<bool>,
+) -> Result<Option<ExportTraceResult>, String> {
+    let frames = state.store.read().unwrap().collect_frames(filter.as_ref());
+    if frames.is_empty() {
+        return Err("当前无可导出的报文（缓存为空或过滤条件无匹配）".into());
+    }
+
+    let ext = format.extension();
+    let default_name = format!("can_monitor_trace_{}.{ext}", unix_now_secs());
+    let filter_label = match format {
+        LogFormat::Asc => "Vector ASCII (*.asc)",
+        LogFormat::Csv => "CSV 表格 (*.csv)",
+        LogFormat::Zlog => "CAN Monitor 二进制日志 (*.zlog)",
+    };
+    let Some(path) =
+        files::pick_save_file("导出监控报文", &default_name, filter_label, &[ext]).await
+    else {
+        return Ok(None);
+    };
+
+    let dbc = Arc::clone(&state.dbc);
+    let want_dbc = include_dbc.unwrap_or(true) && format == LogFormat::Csv;
+    run_blocking(move || {
+        let final_path = if path.extension().is_none() {
+            path.with_extension(ext)
+        } else {
+            path
+        };
+        let dbc_notes: Option<Vec<String>> = if want_dbc {
+            let guard = dbc.read().unwrap();
+            if guard.list().is_empty() {
+                None
+            } else {
+                Some(
+                    frames
+                        .iter()
+                        .map(|f| {
+                            guard
+                                .decode_frame(f.channel, f.id, f.is_extended, f.payload())
+                                .map(|m| {
+                                    let sigs: Vec<String> = m
+                                        .signals
+                                        .into_iter()
+                                        .map(|s| format!("{}={}", s.name, s.formatted))
+                                        .collect();
+                                    if sigs.is_empty() {
+                                        m.message_name
+                                    } else {
+                                        format!("{}: {}", m.message_name, sigs.join("; "))
+                                    }
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                )
+            }
+        } else {
+            None
+        };
+        let res = export_frames_to_file(&final_path, format, &frames, dbc_notes.as_deref())?;
+        Ok(Some(res))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn pick_record_save_path(format: LogFormat) -> Result<Option<String>, String> {
     let ext = format.extension();
     let default_name = format!("capture_{}.{ext}", unix_now_secs());
@@ -1096,6 +1166,7 @@ pub fn run() {
             pick_and_load_eds,
             pick_and_load_replay,
             pick_record_save_path,
+            export_trace_dialog,
             save_plot_csv_dialog,
             save_png_dialog,
             save_json_dialog,

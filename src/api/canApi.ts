@@ -8,6 +8,7 @@ import type {
   EdsPickResultDto,
   EdsSummaryDto,
   EncodedDbcFrameDto,
+  ExportTraceResult,
   HwFilterConfigDto,
   IsoTpConfig,
   J1939SnapshotDto,
@@ -195,6 +196,16 @@ export const canApi = {
   pickAndLoadReplay: () => call<ReplayStatusDto | null>("pick_and_load_replay"),
   pickRecordSavePath: (format: LogFormat) =>
     call<string | null>("pick_record_save_path", { format }),
+  exportTraceDialog: (
+    format: LogFormat,
+    filter: TraceFilter | null,
+    includeDbc: boolean,
+  ) =>
+    call<ExportTraceResult | null>("export_trace_dialog", {
+      format,
+      filter,
+      includeDbc,
+    }),
   savePlotCsvDialog: () => call<string | null>("save_plot_csv_dialog"),
   savePngDialog: (dataUrl: string) =>
     call<string | null>("save_png_dialog", { dataUrl }),

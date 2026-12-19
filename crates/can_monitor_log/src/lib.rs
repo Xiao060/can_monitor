@@ -283,6 +283,95 @@ impl Drop for StreamRecorder {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTraceResult {
+    pub path: String,
+    pub format: LogFormat,
+    pub frames_written: u64,
+    pub bytes_written: u64,
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Exports a snapshot of CAN/CAN-FD frames to `.asc`, `.csv`, or `.zlog`.
+/// When `format == LogFormat::Csv` and `csv_dbc_notes` is `Some`, appends an extra `dbc_decoded`
+/// column while remaining fully compatible with `load_log_file`.
+pub fn export_frames_to_file(
+    path: &Path,
+    format: LogFormat,
+    frames: &[CanFrame],
+    csv_dbc_notes: Option<&[String]>,
+) -> Result<ExportTraceResult, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败: {e}"))?;
+    }
+    let file = File::create(path).map_err(|e| format!("创建导出文件失败: {e}"))?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    let base_ts_us = frames.first().map(|f| f.timestamp_us).unwrap_or(0);
+
+    let mut bytes_written = 0u64;
+    if format == LogFormat::Csv
+        && let Some(notes) = csv_dbc_notes
+    {
+        let hdr = "timestamp_s,channel,direction,id_hex,is_ext,is_fd,is_brs,is_rtr,len,data_hex,dbc_decoded\n";
+        writer
+            .write_all(hdr.as_bytes())
+            .map_err(|e| format!("写入 CSV 表头失败: {e}"))?;
+        bytes_written += hdr.len() as u64;
+        for (i, frame) in frames.iter().enumerate() {
+            let rel_us = frame.timestamp_us.saturating_sub(base_ts_us);
+            let ts_s = rel_us as f64 / 1_000_000.0;
+            let dir = match frame.direction {
+                FrameDirection::Rx => "RX",
+                FrameDirection::Tx => "TX",
+            };
+            let hex = format_hex_spaced(frame.payload());
+            let note = notes.get(i).map(String::as_str).unwrap_or("");
+            let line = format!(
+                "{ts_s:.6},{},{dir},0x{:X},{},{},{},{},{},{hex},{}\n",
+                frame.channel,
+                frame.id,
+                u8::from(frame.is_extended),
+                u8::from(frame.is_fd),
+                u8::from(frame.is_brs),
+                u8::from(frame.is_remote),
+                frame.len,
+                csv_escape(note),
+            );
+            writer
+                .write_all(line.as_bytes())
+                .map_err(|e| format!("写入 CSV 行失败: {e}"))?;
+            bytes_written += line.len() as u64;
+        }
+    } else {
+        bytes_written +=
+            write_header(&mut writer, format).map_err(|e| format!("写入日志头失败: {e}"))?;
+        for frame in frames {
+            bytes_written += write_frame(&mut writer, format, frame, base_ts_us)
+                .map_err(|e| format!("写入报文失败: {e}"))?;
+        }
+    }
+    writer
+        .flush()
+        .map_err(|e| format!("刷新导出文件失败: {e}"))?;
+
+    Ok(ExportTraceResult {
+        path: path.to_string_lossy().into_owned(),
+        format,
+        frames_written: frames.len() as u64,
+        bytes_written,
+    })
+}
+
 /// Loads frames from `.asc`, `.csv`, or `.zlog` file for offline/bus replay.
 pub fn load_log_file(path: &Path) -> Result<(LogFormat, Vec<CanFrame>), String> {
     let format = LogFormat::from_path(path);
@@ -565,5 +654,47 @@ mod tests {
             assert_eq!(parsed[1].payload(), &[0xAB; 64]);
             assert_eq!(parsed[1].timestamp_us, 150_500);
         }
+    }
+
+    #[test]
+    fn export_frames_to_file_supports_asc_csv_dbc_and_zlog() {
+        let mut f1 = CanFrame::new(0, 0x100, &[0x01, 0x02, 0x03, 0x04]).unwrap();
+        f1.timestamp_us = 500_000;
+        let mut f2 = CanFrame::new(1, 0x200, &[0xAA; 16]).unwrap();
+        f2.timestamp_us = 625_000;
+        f2.is_fd = true;
+        f2.is_brs = true;
+        f2.direction = FrameDirection::Tx;
+        let frames = vec![f1, f2];
+
+        let dir = std::env::temp_dir().join(format!("can_monitor_export_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+
+        // CSV with DBC decoded column must still roundtrip via load_log_file
+        let csv_path = dir.join("trace.csv");
+        let notes = vec![
+            "MotorState: Speed=1500 rpm, Temp=42 C".to_string(),
+            String::new(),
+        ];
+        let res = export_frames_to_file(&csv_path, LogFormat::Csv, &frames, Some(&notes)).unwrap();
+        assert_eq!(res.frames_written, 2);
+        let csv_text = fs::read_to_string(&csv_path).unwrap();
+        assert!(csv_text.contains("\"MotorState: Speed=1500 rpm, Temp=42 C\""));
+        let (fmt, loaded) = load_log_file(&csv_path).unwrap();
+        assert_eq!(fmt, LogFormat::Csv);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[1].payload(), &[0xAA; 16]);
+
+        // ASC & ZLOG
+        for (name, fmt) in [("trace.asc", LogFormat::Asc), ("trace.zlog", LogFormat::Zlog)] {
+            let p = dir.join(name);
+            let r = export_frames_to_file(&p, fmt, &frames, None).unwrap();
+            assert_eq!(r.frames_written, 2);
+            let (_, loaded) = load_log_file(&p).unwrap();
+            assert_eq!(loaded.len(), 2);
+            assert_eq!(loaded[0].id, 0x100);
+            assert_eq!(loaded[1].id, 0x200);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

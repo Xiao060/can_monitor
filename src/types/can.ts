@@ -686,6 +686,13 @@ export interface EdsPickResultDto {
   encoding: string;
 }
 
+export interface ExportTraceResult {
+  path: string;
+  format: LogFormat;
+  framesWritten: number;
+  bytesWritten: number;
+}
+
 export interface LocalApiInfo {
   url: string;
   host: string;

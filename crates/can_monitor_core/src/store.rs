@@ -594,6 +594,21 @@ impl FrameStore {
         }
     }
 
+    pub fn collect_frames(&self, filter: Option<&TraceFilter>) -> Vec<CanFrame> {
+        let Some(flt) = filter else {
+            return self.frames.iter().map(|s| s.frame).collect();
+        };
+        let compiled = CompiledFilter::compile(flt);
+        if compiled.is_empty() {
+            return self.frames.iter().map(|s| s.frame).collect();
+        }
+        self.frames
+            .iter()
+            .filter(|s| compiled.matches(&s.frame))
+            .map(|s| s.frame)
+            .collect()
+    }
+
     pub fn query_window(
         &self,
         start: usize,
