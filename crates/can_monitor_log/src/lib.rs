@@ -1,4 +1,6 @@
 pub mod blf;
+pub mod cdd;
+pub mod diag;
 pub mod offline;
 
 use std::fs::{self, File};
@@ -12,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use serde::{Deserialize, Serialize};
 use can_monitor_core::{CanFrame, FrameDirection};
 
+pub use cdd::{CddDb, CddSummaryDto, parse_cdd};
 pub use offline::{
     OfflineLogMetaDto, OfflineLogStore, OfflineSearchResultDto, OfflineSort, OfflineSortCol,
 };

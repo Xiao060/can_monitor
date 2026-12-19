@@ -1,17 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Database,
+  GitCompareArrows,
   LineChart,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
+  X,
 } from "lucide-react";
 import { canApi, isTauriRuntime } from "../api/canApi";
 import { useWorkbench } from "../context/WorkbenchContext";
-import type { DbcMessage, DbcSignal, EncodedDbcFrameDto } from "../types/can";
+import type {
+  ChannelSuggestionDto,
+  DbcMessage,
+  DbcSignal,
+  EncodedDbcFrameDto,
+} from "../types/can";
 
 function formatMsgId(id: number, isExtended: boolean): string {
   return isExtended
@@ -29,11 +39,14 @@ export function DbcPanel() {
   const {
     status,
     dbcs,
+    refreshDbcs,
     loadDemoDbc,
     loadDbcText,
     pickAndLoadDbc,
     removeDbc,
+    removeDbcSourceFile,
     setDbcChannel,
+    setDbcActive,
     quickAddDbcPlot,
     focusPanel,
     periodicTasks,
@@ -46,6 +59,94 @@ export function DbcPanel() {
   const [selectedDbId, setSelectedDbId] = useState<string | null>(null);
   const [selectedMsgKey, setSelectedMsgKey] = useState<string | null>(null);
   const [msgSearch, setMsgSearch] = useState("");
+  const [arxmlWarnings, setArxmlWarnings] = useState<string[]>([]);
+
+  // ARXML channel <-> cluster suggestion modal state
+  const [showMapModal, setShowMapModal] = useState(false);
+  const [suggestions, setSuggestions] = useState<ChannelSuggestionDto[]>([]);
+  const [draftMap, setDraftMap] = useState<Record<number, string>>({});
+  const [mapLoading, setMapLoading] = useState(false);
+
+  const arxmlDbs = useMemo(
+    () => dbcs.filter((d) => d.sourceFormat === "arxml"),
+    [dbcs]
+  );
+  const hasArxml = arxmlDbs.length > 0;
+
+  const loadSuggestions = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setMapLoading(true);
+    try {
+      const list = await canApi.getArxmlChannelSuggestions();
+      setSuggestions(list);
+      const next: Record<number, string> = {};
+      for (const s of list) {
+        if (s.assignedDbId) {
+          next[s.channel] = s.assignedDbId;
+        } else if (s.autoRecommended && s.bestDbId) {
+          next[s.channel] = s.bestDbId;
+        } else {
+          next[s.channel] = "";
+        }
+      }
+      setDraftMap(next);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setMapLoading(false);
+    }
+  }, [setErrorMsg]);
+
+  const handleOpenMapModal = () => {
+    setShowMapModal(true);
+    loadSuggestions();
+  };
+
+  const handleAutoMap = async () => {
+    if (!isTauriRuntime()) return;
+    setMapLoading(true);
+    try {
+      const res = await canApi.autoMapArxmlChannels();
+      setSuggestions(res.suggestions);
+      const next: Record<number, string> = {};
+      for (const s of res.suggestions) {
+        next[s.channel] = s.assignedDbId ?? "";
+      }
+      setDraftMap(next);
+      await refreshDbcs();
+      setTxToast(
+        res.mappedChannels > 0
+          ? `自动匹配完成：已绑定 ${res.mappedChannels} 个通道 (>90% 精确度)`
+          : "未检测到精确度 >90% 的通道，可在下拉框手动指定"
+      );
+      window.setTimeout(() => setTxToast(null), 3500);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setMapLoading(false);
+    }
+  };
+
+  const handleApplyMap = async () => {
+    if (!isTauriRuntime()) return;
+    setMapLoading(true);
+    try {
+      const clean: Record<number, string> = {};
+      for (const [k, v] of Object.entries(draftMap)) {
+        if (v) clean[Number(k)] = v;
+      }
+      const res = await canApi.applyArxmlChannelMap(clean);
+      setSuggestions(res.suggestions);
+      await refreshDbcs();
+      setShowMapModal(false);
+      setTxToast(`已应用通道映射（${res.mappedChannels} 个通道）`);
+      window.setTimeout(() => setTxToast(null), 3000);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setMapLoading(false);
+    }
+  };
 
   // Interactive signal sender state
   const [sigValues, setSigValues] = useState<Record<string, number>>({});
@@ -133,8 +234,19 @@ export function DbcPanel() {
     if (isTauriRuntime()) {
       const res = await pickAndLoadDbc(importChannel);
       if (res) {
-        setTxToast(`已导入 ${res.fileName} (${res.encoding})`);
-        window.setTimeout(() => setTxToast(null), 3000);
+        setArxmlWarnings(res.warnings ?? []);
+        if (res.format === "arxml") {
+          const mapNote =
+            res.autoMappedChannels > 0
+              ? `，已自动匹配 ${res.autoMappedChannels} 个通道`
+              : "";
+          setTxToast(
+            `已导入 ARXML ${res.fileName}（${res.clusterCount} 个 Cluster${mapNote}）`
+          );
+        } else {
+          setTxToast(`已导入 ${res.fileName} (${res.encoding})`);
+        }
+        window.setTimeout(() => setTxToast(null), 4000);
       }
       return;
     }
@@ -219,7 +331,7 @@ export function DbcPanel() {
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-slate-100 px-3 py-1.5 dark:border-slate-700 dark:bg-[#1b2230]">
         <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
           <Database className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-          DBC 数据库与交互式信号发送
+          DBC / ARXML 数据库与信号发送
         </div>
 
         <select
@@ -228,10 +340,10 @@ export function DbcPanel() {
             setImportChannel(e.target.value === "all" ? null : Number(e.target.value))
           }
           className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
-          title="导入 DBC 绑定的默认通道"
+          title="导入数据库绑定的默认通道"
         >
           <option value="all">绑定: 全部通道</option>
-          {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
+          {Array.from({ length: Math.max(4, status?.channelCount ?? 2) }, (_, ch) => (
             <option key={ch} value={String(ch)}>
               仅 CAN{ch}
             </option>
@@ -241,7 +353,7 @@ export function DbcPanel() {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".dbc,.txt"
+          accept=".dbc,.arxml,.txt"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -253,11 +365,23 @@ export function DbcPanel() {
           type="button"
           onClick={handleOpenDbcClick}
           className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[0.75rem] font-medium text-white hover:bg-sky-500"
-          title="使用系统文件对话框导入 .dbc（自动识别 UTF-8 / UTF-16 / GBK 编码）"
+          title="导入 .dbc 或 AUTOSAR .arxml / SDB 数据库（自动识别 UTF-8 / UTF-16 / GBK 编码）"
         >
           <Upload className="h-3 w-3" />
-          导入 .dbc 文件
+          导入 .dbc / .arxml
         </button>
+
+        {hasArxml && (
+          <button
+            type="button"
+            onClick={handleOpenMapModal}
+            className="inline-flex items-center gap-1 rounded border border-violet-500/60 bg-violet-500/15 px-2.5 py-1 text-[0.75rem] font-medium text-violet-800 hover:bg-violet-500/25 dark:text-violet-300"
+            title="根据当前离线日志或实时总线观测到的 CAN ID 自动推荐并映射 ARXML Cluster 到对应通道"
+          >
+            <GitCompareArrows className="h-3 w-3" />
+            通道↔Cluster 自动匹配
+          </button>
+        )}
 
         <button
           type="button"
@@ -269,19 +393,37 @@ export function DbcPanel() {
         </button>
 
         <span className="ml-auto text-[0.75rem] text-slate-600 dark:text-slate-300">
-          支持 Intel/Motorola、有符号/浮点、多路复用 (M/mN)、VAL_ 枚举与 CAN-FD 64B
+          支持 DBC + AUTOSAR ARXML/SDB、多总线自动匹配、Intel/Motorola 与 CAN-FD 64B
         </span>
       </div>
+
+      {arxmlWarnings.length > 0 && (
+        <div className="flex items-start gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[0.75rem] text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div className="flex-1 space-y-0.5">
+            {arxmlWarnings.map((w, idx) => (
+              <div key={idx}>{w}</div>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setArxmlWarnings([])}
+            className="rounded p-0.5 hover:bg-amber-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Main Content */}
       {dbcs.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <Database className="h-10 w-10 text-slate-400 dark:text-slate-500" />
           <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-            尚未加载 DBC 数据库
+            尚未加载 DBC / ARXML 数据库
           </div>
           <p className="max-w-md text-xs text-slate-600 dark:text-slate-300">
-            导入 Vector DBC 文件即可在监控表中实时解码物理值与枚举名称、订阅曲线绘图，并通过下方交互式面板按信号值组帧发送。
+            导入 Vector `.dbc` 或 AUTOSAR `.arxml` (SDB) 文件，即可在实时监控与离线日志中解码物理值与枚举名称、自动匹配多总线通道、一键绘制曲线，并通过下方交互式面板按信号值组帧发送。
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -290,7 +432,7 @@ export function DbcPanel() {
               className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
             >
               <Upload className="h-3.5 w-3.5" />
-              选择本地 .dbc 文件（支持 UTF-8 / GBK）
+              选择本地 .dbc / .arxml 文件
             </button>
             <button
               type="button"
@@ -308,59 +450,97 @@ export function DbcPanel() {
           <div className="flex min-h-0 flex-col bg-slate-50 dark:bg-[#171d29]">
             {/* Loaded DB list */}
             <div className="border-b border-slate-300 p-2 dark:border-slate-700">
-              <div className="mb-1 text-[0.75rem] font-semibold text-slate-600 dark:text-slate-300">
-                已加载数据库 ({dbcs.length})
-              </div>
-              <div className="flex max-h-28 flex-col gap-1 overflow-auto">
-                {dbcs.map((db) => (
-                  <div
-                    key={db.dbId}
-                    onClick={() => setSelectedDbId(db.dbId)}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 ${
-                      db.dbId === selectedDbId
-                        ? "border-teal-500 bg-teal-500/15"
-                        : "border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1c2331] dark:hover:bg-slate-800"
-                    }`}
+              <div className="mb-1 flex items-center justify-between text-[0.75rem] font-semibold text-slate-600 dark:text-slate-300">
+                <span>已加载数据库 ({dbcs.length})</span>
+                {hasArxml && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstFile = arxmlDbs[0]?.sourceFile;
+                      if (firstFile) removeDbcSourceFile(firstFile);
+                    }}
+                    className="text-[0.6875rem] font-normal text-rose-600 hover:underline dark:text-rose-400"
+                    title="一次性卸载当前 ARXML 文件的所有 Cluster"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold text-slate-900 dark:text-white">
-                        {db.name}
+                    清空 ARXML
+                  </button>
+                )}
+              </div>
+              <div className="flex max-h-36 flex-col gap-1 overflow-auto">
+                {dbcs.map((db) => {
+                  const isArxml = db.sourceFormat === "arxml";
+                  const isActive = db.active ?? true;
+                  const maxCh = Math.max(isArxml ? 16 : 4, status?.channelCount ?? 2);
+                  return (
+                    <div
+                      key={db.dbId}
+                      onClick={() => setSelectedDbId(db.dbId)}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 ${
+                        db.dbId === selectedDbId
+                          ? "border-teal-500 bg-teal-500/15"
+                          : "border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1c2331] dark:hover:bg-slate-800"
+                      } ${!isActive ? "opacity-65" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isActive}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setDbcActive(db.dbId, e.target.checked)}
+                        className="accent-teal-500"
+                        title={isActive ? "已启用解码（点击停用）" : "未启用解码（点击启用）"}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1">
+                          <span
+                            className={`shrink-0 rounded px-1 py-0 text-[0.625rem] font-bold uppercase ${
+                              isArxml
+                                ? "bg-violet-500/20 text-violet-700 dark:text-violet-300"
+                                : "bg-teal-500/20 text-teal-700 dark:text-teal-300"
+                            }`}
+                          >
+                            {isArxml ? "ARXML" : "DBC"}
+                          </span>
+                          <span className="truncate font-semibold text-slate-900 dark:text-white" title={db.name}>
+                            {db.clusterName ?? db.name}
+                          </span>
+                        </div>
+                        <div className="text-[0.6875rem] text-slate-600 dark:text-slate-300">
+                          {db.messages.length} 报文
+                          {isArxml && db.sourceFile ? ` · ${db.sourceFile}` : ""}
+                        </div>
                       </div>
-                      <div className="text-[0.6875rem] text-slate-600 dark:text-slate-300">
-                        {db.messages.length} 报文
-                      </div>
+                      <select
+                        value={db.channel === null ? "all" : String(db.channel)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          setDbcChannel(
+                            db.dbId,
+                            e.target.value === "all" ? null : Number(e.target.value)
+                          )
+                        }
+                        className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[0.6875rem] dark:border-slate-600 dark:bg-[#141923]"
+                      >
+                        <option value="all">ALL</option>
+                        {Array.from({ length: maxCh }, (_, ch) => (
+                          <option key={ch} value={String(ch)}>
+                            CAN{ch}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeDbc(db.dbId);
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-500"
+                        title="卸载此数据库"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
                     </div>
-                    <select
-                      value={db.channel === null ? "all" : String(db.channel)}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) =>
-                        setDbcChannel(
-                          db.dbId,
-                          e.target.value === "all" ? null : Number(e.target.value)
-                        )
-                      }
-                      className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[0.6875rem] dark:border-slate-600 dark:bg-[#141923]"
-                    >
-                      <option value="all">ALL</option>
-                      {Array.from({ length: Math.max(2, status?.channelCount ?? 2) }, (_, ch) => (
-                        <option key={ch} value={String(ch)}>
-                          CAN{ch}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeDbc(db.dbId);
-                      }}
-                      className="rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-500"
-                      title="卸载此 DBC"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -668,6 +848,155 @@ export function DbcPanel() {
                 请在左侧选择一条报文
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ARXML Channel <-> Cluster Suggestion Modal */}
+      {showMapModal && (
+        <div
+          onClick={() => setShowMapModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[82vh] w-full max-w-3xl flex-col rounded-lg border border-slate-300 bg-white p-4 text-xs shadow-xl dark:border-slate-600 dark:bg-[#1b2230]"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                <GitCompareArrows className="h-4 w-4 text-violet-500" />
+                ARXML 通道 ↔ CAN Cluster 自动匹配推荐
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMapModal(false)}
+                className="rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-3 text-[0.75rem] text-slate-600 dark:text-slate-300">
+              基于当前离线日志（或实时监控缓存）中各通道观测到的 CAN ID，与 ARXML 各 Cluster 计算 F1 Score、覆盖率 (Coverage) 与精确度 (Precision)。精确度 &gt; 90% 的通道会自动推荐绑定。
+            </p>
+
+            <div className="min-h-0 flex-1 overflow-auto rounded border border-slate-300 dark:border-slate-700">
+              {suggestions.length === 0 ? (
+                <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+                  {mapLoading
+                    ? "正在分析通道 CAN ID..."
+                    : "当前尚未观测到任何 CAN 报文（请先在「实时监控」中导入 .blf/.asc 日志或启动总线采集，再点击刷新）"}
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left font-mono-code text-[0.75rem]">
+                  <thead>
+                    <tr className="border-b border-slate-300 bg-slate-100 font-sans text-[0.72rem] text-slate-700 dark:border-slate-700 dark:bg-[#141923] dark:text-slate-300">
+                      <th className="px-2.5 py-1.5">通道</th>
+                      <th className="px-2.5 py-1.5">观测 ID 数</th>
+                      <th className="px-2.5 py-1.5">绑定 Cluster</th>
+                      <th className="px-2.5 py-1.5 text-right">Score</th>
+                      <th className="px-2.5 py-1.5 text-right">Coverage</th>
+                      <th className="px-2.5 py-1.5 text-right">Precision</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {suggestions.map((s) => {
+                      const chosenId = draftMap[s.channel] ?? "";
+                      const chosenOpt = s.candidates.find((c) => c.dbId === chosenId);
+                      const score = chosenOpt?.score ?? 0;
+                      const cov = chosenOpt?.coverage ?? 0;
+                      const prec = chosenOpt?.precision ?? 0;
+                      return (
+                        <tr
+                          key={s.channel}
+                          className="border-b border-slate-200 last:border-b-0 dark:border-slate-700/70"
+                        >
+                          <td className="px-2.5 py-1.5 font-bold text-sky-700 dark:text-sky-300">
+                            CAN{s.channel}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-slate-700 dark:text-slate-200">
+                            {s.observedIds}
+                          </td>
+                          <td className="px-2.5 py-1.5">
+                            <select
+                              value={chosenId}
+                              onChange={(e) =>
+                                setDraftMap((prev) => ({
+                                  ...prev,
+                                  [s.channel]: e.target.value,
+                                }))
+                              }
+                              className="w-full max-w-[260px] rounded border border-slate-300 bg-white px-2 py-0.5 font-sans text-xs text-slate-900 dark:border-slate-600 dark:bg-[#141923] dark:text-slate-100"
+                            >
+                              <option value="">（不映射）</option>
+                              {s.candidates.map((c) => (
+                                <option key={c.dbId} value={c.dbId}>
+                                  {c.clusterName} ({c.messageCount} 帧 · P {(c.precision * 100).toFixed(0)}%)
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            {(score * 100).toFixed(1)}%
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            {(cov * 100).toFixed(1)}%
+                          </td>
+                          <td
+                            className={`px-2.5 py-1.5 text-right font-semibold ${
+                              prec > 0.9
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : prec > 0.5
+                                  ? "text-amber-600 dark:text-amber-300"
+                                  : "text-slate-500"
+                            }`}
+                          >
+                            {(prec * 100).toFixed(1)}%
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={mapLoading}
+                onClick={loadSuggestions}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <RefreshCw className="h-3 w-3" />
+                刷新观测通道
+              </button>
+              <button
+                type="button"
+                disabled={mapLoading || suggestions.length === 0}
+                onClick={handleAutoMap}
+                className="inline-flex items-center gap-1 rounded border border-emerald-500/60 bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-500/25 disabled:opacity-45 dark:text-emerald-300"
+              >
+                <Wand2 className="h-3 w-3" />
+                自动匹配 (&gt;90%)
+              </button>
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMapModal(false)}
+                  className="rounded border border-slate-300 px-3 py-1 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={mapLoading || suggestions.length === 0}
+                  onClick={handleApplyMap}
+                  className="rounded bg-violet-600 px-3 py-1 font-medium text-white hover:bg-violet-500 disabled:opacity-45"
+                >
+                  应用所选映射
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

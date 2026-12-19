@@ -1,6 +1,25 @@
-use std::collections::HashMap;
+pub mod arxml;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+
+pub use arxml::{
+    ChannelClusterOptionDto, ChannelSuggestionDto, ParsedArxml, compute_channel_suggestions,
+    parse_arxml,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DatabaseFormat {
+    #[default]
+    Dbc,
+    Arxml,
+}
+
+fn default_active() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SignalValueType {
@@ -49,9 +68,27 @@ pub struct DbcMessage {
 pub struct DbcDatabase {
     pub db_id: String,
     pub name: String,
-    /// `None` = applies to all channels; `Some(0)` = CAN0; `Some(1)` = CAN1.
+    /// `None` = applies to all channels; `Some(0)` = CAN0; `Some(1)` = CAN1, etc.
     pub channel: Option<u8>,
+    #[serde(default)]
+    pub source_format: DatabaseFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_name: Option<String>,
+    /// Inactive clusters (e.g. unmapped ARXML clusters) stay browsable without colliding globally.
+    #[serde(default = "default_active")]
+    pub active: bool,
     pub messages: Vec<DbcMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseImportResult {
+    pub format: DatabaseFormat,
+    pub added_db_ids: Vec<String>,
+    pub cluster_count: usize,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,8 +470,12 @@ pub fn parse_dbc(db_id: String, name: String, channel: Option<u8>, content: &str
 
     Ok(DbcDatabase {
         db_id,
-        name,
+        name: name.clone(),
         channel,
+        source_format: DatabaseFormat::Dbc,
+        source_file: Some(name),
+        cluster_name: None,
+        active: true,
         messages,
     })
 }
@@ -625,12 +666,16 @@ fn parse_cm_line(rest: &str, msg_map: &HashMap<u32, usize>, messages: &mut [DbcM
     }
 }
 
-/// Manages multiple DBC databases bound globally or per-channel (CAN0 / CAN1).
+/// Manages multiple DBC / AUTOSAR ARXML databases bound globally, per-channel, or via
+/// per-channel ARXML cluster mapping.
 #[derive(Debug, Default)]
 pub struct DbcManager {
     dbs: Vec<DbcDatabase>,
+    next_seq: usize,
     // Fast lookup: (id, is_extended) -> Vec<(db_index, msg_index)>
     index: HashMap<(u32, bool), Vec<(usize, usize)>>,
+    // Explicit/auto ARXML channel -> db_id mapping (takes highest priority for that channel)
+    channel_cluster_map: BTreeMap<u8, String>,
 }
 
 impl DbcManager {
@@ -656,21 +701,191 @@ impl DbcManager {
         channel: Option<u8>,
         content: &str,
     ) -> Result<DbcDatabase, String> {
-        let db_id = format!("dbc-{}-{}", self.dbs.len() + 1, name);
+        self.next_seq += 1;
+        let db_id = format!("dbc-{}-{}", self.next_seq, name);
         let db = parse_dbc(db_id, name, channel, content)?;
         self.dbs.push(db.clone());
         self.rebuild_index();
         Ok(db)
     }
 
+    /// Auto-detects `.arxml` (AUTOSAR SDB) vs `.dbc` and imports all messages/clusters.
+    pub fn add_database(
+        &mut self,
+        name: String,
+        channel: Option<u8>,
+        content: &str,
+    ) -> Result<DatabaseImportResult, String> {
+        let trimmed = content.trim_start_matches('\u{feff}').trim_start();
+        let is_arxml = name.to_ascii_lowercase().ends_with(".arxml")
+            || trimmed.starts_with("<?xml")
+            || trimmed.starts_with("<AUTOSAR");
+
+        if !is_arxml {
+            let db = self.add_dbc(name, channel, content)?;
+            return Ok(DatabaseImportResult {
+                format: DatabaseFormat::Dbc,
+                added_db_ids: vec![db.db_id],
+                cluster_count: 1,
+                warnings: Vec::new(),
+            });
+        }
+
+        self.next_seq += 1;
+        let prefix = format!("arxml-{}", self.next_seq);
+        let mut parsed = parse_arxml(content, &name, &prefix)?;
+        let cluster_count = parsed.clusters.len();
+        let mut added_db_ids = Vec::with_capacity(cluster_count);
+
+        // If user explicitly chose a channel or there's only 1 cluster, activate the first cluster
+        // cleanly; otherwise keep multi-bus clusters ready for auto-mapping without global clashes.
+        for (idx, mut db) in parsed.clusters.drain(..).enumerate() {
+            if idx == 0 {
+                if let Some(ch) = channel {
+                    db.channel = Some(ch);
+                    db.active = true;
+                    self.channel_cluster_map.insert(ch, db.db_id.clone());
+                } else if cluster_count == 1 {
+                    db.active = true;
+                }
+            }
+            added_db_ids.push(db.db_id.clone());
+            self.dbs.push(db);
+        }
+        self.rebuild_index();
+        Ok(DatabaseImportResult {
+            format: DatabaseFormat::Arxml,
+            added_db_ids,
+            cluster_count,
+            warnings: parsed.warnings,
+        })
+    }
+
     pub fn remove_dbc(&mut self, db_id: &str) {
         self.dbs.retain(|d| d.db_id != db_id);
+        self.channel_cluster_map.retain(|_, v| v != db_id);
+        self.rebuild_index();
+    }
+
+    /// Removes all clusters belonging to a given ARXML source file name.
+    pub fn remove_source_file(&mut self, source_file: &str) {
+        let removed_ids: HashSet<String> = self
+            .dbs
+            .iter()
+            .filter(|d| d.source_file.as_deref() == Some(source_file))
+            .map(|d| d.db_id.clone())
+            .collect();
+        self.dbs
+            .retain(|d| d.source_file.as_deref() != Some(source_file));
+        self.channel_cluster_map
+            .retain(|_, v| !removed_ids.contains(v));
         self.rebuild_index();
     }
 
     pub fn set_channel(&mut self, db_id: &str, channel: Option<u8>) {
         if let Some(db) = self.dbs.iter_mut().find(|d| d.db_id == db_id) {
             db.channel = channel;
+            db.active = true;
+            if db.source_format == DatabaseFormat::Arxml {
+                self.channel_cluster_map.retain(|_, v| v != db_id);
+                if let Some(ch) = channel {
+                    self.channel_cluster_map.insert(ch, db_id.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn set_active(&mut self, db_id: &str, active: bool) {
+        if let Some(db) = self.dbs.iter_mut().find(|d| d.db_id == db_id) {
+            db.active = active;
+        }
+    }
+
+    pub fn has_arxml(&self) -> bool {
+        self.dbs
+            .iter()
+            .any(|d| d.source_format == DatabaseFormat::Arxml)
+    }
+
+    pub fn arxml_channel_map(&self) -> BTreeMap<u8, String> {
+        self.channel_cluster_map.clone()
+    }
+
+    pub fn suggest_arxml_channels(
+        &self,
+        observed: &BTreeMap<u8, HashSet<u32>>,
+    ) -> Vec<ChannelSuggestionDto> {
+        let arxml_dbs: Vec<&DbcDatabase> = self
+            .dbs
+            .iter()
+            .filter(|d| d.source_format == DatabaseFormat::Arxml)
+            .collect();
+        compute_channel_suggestions(observed, &arxml_dbs, &self.channel_cluster_map)
+    }
+
+    /// Auto-maps every observed channel whose best ARXML cluster achieves precision > 90%.
+    /// Returns `(updated_suggestions, mapped_channel_count)`.
+    pub fn auto_map_arxml_channels(
+        &mut self,
+        observed: &BTreeMap<u8, HashSet<u32>>,
+    ) -> (Vec<ChannelSuggestionDto>, usize) {
+        let initial = self.suggest_arxml_channels(observed);
+        let mut applied = 0usize;
+        for s in &initial {
+            if s.auto_recommended
+                && let Some(ref db_id) = s.best_db_id
+            {
+                self.channel_cluster_map.insert(s.channel, db_id.clone());
+                if let Some(db) = self.dbs.iter_mut().find(|d| d.db_id == *db_id) {
+                    db.active = true;
+                    db.channel = Some(s.channel);
+                }
+                applied += 1;
+            }
+        }
+        // If no channel hit >90% and no ARXML cluster is active yet, activate first cluster as default
+        if applied == 0
+            && self.channel_cluster_map.is_empty()
+            && !self
+                .dbs
+                .iter()
+                .any(|d| d.source_format == DatabaseFormat::Arxml && d.active)
+            && let Some(first) = self
+                .dbs
+                .iter_mut()
+                .find(|d| d.source_format == DatabaseFormat::Arxml)
+        {
+            first.active = true;
+        }
+        let refreshed = self.suggest_arxml_channels(observed);
+        (refreshed, applied)
+    }
+
+    /// Replaces the channel -> ARXML cluster `db_id` mapping with user-selected choices.
+    pub fn set_arxml_channel_map(&mut self, map: BTreeMap<u8, String>) {
+        let valid_ids: HashSet<String> = self
+            .dbs
+            .iter()
+            .filter(|d| d.source_format == DatabaseFormat::Arxml)
+            .map(|d| d.db_id.clone())
+            .collect();
+        self.channel_cluster_map = map
+            .into_iter()
+            .filter(|(_, db_id)| valid_ids.contains(db_id))
+            .collect();
+
+        // Sync `db.channel` & `db.active` flags on ARXML clusters for clear UI display
+        for db in &mut self.dbs {
+            if db.source_format != DatabaseFormat::Arxml {
+                continue;
+            }
+            let mapped_ch = self
+                .channel_cluster_map
+                .iter()
+                .find(|(_, v)| *v == &db.db_id)
+                .map(|(&ch, _)| ch);
+            db.channel = mapped_ch;
+            db.active = mapped_ch.is_some();
         }
     }
 
@@ -678,18 +893,36 @@ impl DbcManager {
         self.dbs.clone()
     }
 
-    pub fn find_message(&self, channel: u8, id: u32, is_extended: bool) -> Option<(&DbcDatabase, &DbcMessage)> {
+    pub fn find_message(
+        &self,
+        channel: u8,
+        id: u32,
+        is_extended: bool,
+    ) -> Option<(&DbcDatabase, &DbcMessage)> {
         let entries = self.index.get(&(id, is_extended))?;
-        // Prefer exact channel binding over global (None)
+
+        // 1) Explicit or auto-matched ARXML cluster mapped to this exact channel
+        if let Some(mapped_db_id) = self.channel_cluster_map.get(&channel) {
+            for &(db_i, msg_i) in entries {
+                let db = &self.dbs[db_i];
+                if db.db_id == *mapped_db_id {
+                    return Some((db, &db.messages[msg_i]));
+                }
+            }
+        }
+
+        // 2) Active DB explicitly bound to this channel
         for &(db_i, msg_i) in entries {
             let db = &self.dbs[db_i];
-            if db.channel == Some(channel) {
+            if db.active && db.channel == Some(channel) {
                 return Some((db, &db.messages[msg_i]));
             }
         }
+
+        // 3) Active global DB (applies to all channels)
         for &(db_i, msg_i) in entries {
             let db = &self.dbs[db_i];
-            if db.channel.is_none() {
+            if db.active && db.channel.is_none() {
                 return Some((db, &db.messages[msg_i]));
             }
         }
@@ -846,5 +1079,50 @@ BO_ 512 MuxMsg: 64 ECU
         assert_eq!(decoded.signals.len(), 2); // MuxSel + ValB only (ValA skipped!)
         assert_eq!(decoded.signals[1].name, "ValB");
         assert!((decoded.signals[1].physical_value - 1234.5).abs() < 0.11);
+    }
+
+    #[test]
+    fn arxml_auto_channel_map_disambiguates_overlapping_ids() {
+        let xml = r#"<?xml version="1.0"?>
+<AUTOSAR>
+  <CAN-CLUSTER>
+    <SHORT-NAME>Powertrain</SHORT-NAME>
+    <CAN-FRAME-TRIGGERING><FRAME-REF DEST="CAN-FRAME">/F/F_PT</FRAME-REF><IDENTIFIER>256</IDENTIFIER></CAN-FRAME-TRIGGERING>
+    <CAN-FRAME-TRIGGERING><FRAME-REF DEST="CAN-FRAME">/F/F_PT2</FRAME-REF><IDENTIFIER>257</IDENTIFIER></CAN-FRAME-TRIGGERING>
+  </CAN-CLUSTER>
+  <CAN-CLUSTER>
+    <SHORT-NAME>Body</SHORT-NAME>
+    <CAN-FRAME-TRIGGERING><FRAME-REF DEST="CAN-FRAME">/F/F_BD</FRAME-REF><IDENTIFIER>256</IDENTIFIER></CAN-FRAME-TRIGGERING>
+    <CAN-FRAME-TRIGGERING><FRAME-REF DEST="CAN-FRAME">/F/F_BD2</FRAME-REF><IDENTIFIER>512</IDENTIFIER></CAN-FRAME-TRIGGERING>
+  </CAN-CLUSTER>
+  <CAN-FRAME><SHORT-NAME>F_PT</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH><PDU-TO-FRAME-MAPPING><PDU-REF DEST="I-SIGNAL-I-PDU">/P/P_PT</PDU-REF><START-POSITION>0</START-POSITION></PDU-TO-FRAME-MAPPING></CAN-FRAME>
+  <CAN-FRAME><SHORT-NAME>F_PT2</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
+  <CAN-FRAME><SHORT-NAME>F_BD</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH><PDU-TO-FRAME-MAPPING><PDU-REF DEST="I-SIGNAL-I-PDU">/P/P_BD</PDU-REF><START-POSITION>0</START-POSITION></PDU-TO-FRAME-MAPPING></CAN-FRAME>
+  <CAN-FRAME><SHORT-NAME>F_BD2</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
+  <I-SIGNAL-I-PDU><SHORT-NAME>P_PT</SHORT-NAME><I-SIGNAL-TO-I-PDU-MAPPING><I-SIGNAL-REF DEST="I-SIGNAL">/S/Rpm</I-SIGNAL-REF><START-POSITION>0</START-POSITION></I-SIGNAL-TO-I-PDU-MAPPING></I-SIGNAL-I-PDU>
+  <I-SIGNAL-I-PDU><SHORT-NAME>P_BD</SHORT-NAME><I-SIGNAL-TO-I-PDU-MAPPING><I-SIGNAL-REF DEST="I-SIGNAL">/S/Door</I-SIGNAL-REF><START-POSITION>0</START-POSITION></I-SIGNAL-TO-I-PDU-MAPPING></I-SIGNAL-I-PDU>
+  <I-SIGNAL><SHORT-NAME>Rpm</SHORT-NAME><LENGTH>8</LENGTH></I-SIGNAL>
+  <I-SIGNAL><SHORT-NAME>Door</SHORT-NAME><LENGTH>8</LENGTH></I-SIGNAL>
+</AUTOSAR>"#;
+
+        let mut mgr = DbcManager::new();
+        let imp = mgr.add_database("vehicle.arxml".into(), None, xml).unwrap();
+        assert_eq!(imp.format, DatabaseFormat::Arxml);
+        assert_eq!(imp.cluster_count, 2);
+
+        let mut obs = BTreeMap::new();
+        obs.insert(0u8, HashSet::from([256u32, 257u32]));
+        obs.insert(3u8, HashSet::from([256u32, 512u32]));
+        let (_, mapped) = mgr.auto_map_arxml_channels(&obs);
+        assert_eq!(mapped, 2);
+
+        // Same CAN ID 256 decodes as F_PT on CAN0 and F_BD on CAN3!
+        let d0 = mgr.decode_frame(0, 256, false, &[42, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(d0.message_name, "F_PT");
+        assert_eq!(d0.signals[0].name, "Rpm");
+
+        let d3 = mgr.decode_frame(3, 256, false, &[1, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(d3.message_name, "F_BD");
+        assert_eq!(d3.signals[0].name, "Door");
     }
 }

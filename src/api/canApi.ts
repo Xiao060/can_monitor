@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ArxmlMapResultDto,
   BaudDetectResult,
   CanOpenSnapshotDto,
+  CddLoadResultDto,
+  CddSummaryDto,
+  ChannelSuggestionDto,
   DbcDatabase,
   DbcPickResultDto,
   DeviceEntry,
@@ -82,15 +86,28 @@ export const canApi = {
   calcCustomTiming: (targetBaudHz: number, samplePointPct: number) =>
     call<SolvedTimingDto>("calc_custom_timing", { targetBaudHz, samplePointPct }),
 
-  // Phase 3: DBC
+  // Phase 3: DBC & AUTOSAR ARXML
   loadDbcText: (name: string, channel: number | null, content: string) =>
     call<DbcDatabase[]>("load_dbc_text", { name, channel, content }),
   loadDemoDbc: (channel: number | null = null) =>
     call<DbcDatabase[]>("load_demo_dbc", { channel }),
   listDbcs: () => call<DbcDatabase[]>("list_dbcs"),
   removeDbc: (dbId: string) => call<DbcDatabase[]>("remove_dbc", { dbId }),
+  removeDbcSourceFile: (sourceFile: string) =>
+    call<DbcDatabase[]>("remove_dbc_source_file", { sourceFile }),
   setDbcChannel: (dbId: string, channel: number | null) =>
     call<DbcDatabase[]>("set_dbc_channel", { dbId, channel }),
+  setDbcActive: (dbId: string, active: boolean) =>
+    call<DbcDatabase[]>("set_dbc_active", { dbId, active }),
+  getArxmlChannelSuggestions: (source?: "live" | "offline") =>
+    call<ChannelSuggestionDto[]>("get_arxml_channel_suggestions", { source: source ?? null }),
+  autoMapArxmlChannels: (source?: "live" | "offline") =>
+    call<ArxmlMapResultDto>("auto_map_arxml_channels", { source: source ?? null }),
+  applyArxmlChannelMap: (mappings: Record<number, string>, source?: "live" | "offline") =>
+    call<ArxmlMapResultDto>("apply_arxml_channel_map", {
+      mappings,
+      source: source ?? null,
+    }),
   encodeDbcMessage: (
     dbId: string,
     id: number,
@@ -208,6 +225,11 @@ export const canApi = {
   // Native File Dialogs & GBK/UTF-8 Smart Decoding
   pickAndLoadDbc: (channel: number | null) =>
     call<DbcPickResultDto | null>("pick_and_load_dbc", { channel }),
+  pickAndLoadCdd: () => call<CddLoadResultDto | null>("pick_and_load_cdd"),
+  configurePassiveUds: (reqId: number, respId: number) =>
+    call<CddLoadResultDto>("configure_passive_uds", { reqId, respId }),
+  getCddSummary: () => call<CddSummaryDto | null>("get_cdd_summary"),
+  clearCdd: () => call<OfflineLogMetaDto | null>("clear_cdd"),
   pickAndLoadEds: () => call<EdsPickResultDto | null>("pick_and_load_eds"),
   exportTraceDialog: (
     format: ExportLogFormat,

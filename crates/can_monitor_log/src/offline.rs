@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -12,6 +12,8 @@ use can_monitor_core::{CanFrame, FrameDirection};
 use crate::blf::{
     ColumnarFrames, F_BRS, F_ERR, F_ESI, F_EXT, F_FD, F_RTR, F_RX, format_utc, parse_blf_file,
 };
+use crate::cdd::CddDb;
+use crate::diag::rebuild_with_cdd;
 use crate::{LogFormat, load_log_file};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -49,6 +51,12 @@ pub struct OfflineLogMetaDto {
     pub err_frames: usize,
     pub rx_frames: usize,
     pub tx_frames: usize,
+    pub cdd_active: bool,
+    pub cdd_name: Option<String>,
+    pub cdd_req_id: Option<u32>,
+    pub cdd_resp_id: Option<u32>,
+    pub diag_frames: usize,
+    pub tp_frames: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +314,21 @@ impl CompiledOfflineFilter {
                     return false;
                 }
             }
+            FrameKindFilter::DiagOnly => {
+                if !frames.is_uds(i) && !frames.is_tp(i) {
+                    return false;
+                }
+            }
+            FrameKindFilter::UdsOnly => {
+                if !frames.is_uds(i) {
+                    return false;
+                }
+            }
+            FrameKindFilter::TpOnly => {
+                if !frames.is_tp(i) {
+                    return false;
+                }
+            }
         }
 
         if !self.id_tokens.is_empty() {
@@ -397,7 +420,10 @@ impl CompiledOfflineFilter {
                     return false;
                 }
             }
-            FrameKindFilter::ErrorOnly => return false,
+            FrameKindFilter::ErrorOnly
+            | FrameKindFilter::DiagOnly
+            | FrameKindFilter::UdsOnly
+            | FrameKindFilter::TpOnly => return false,
         }
         if !self.id_tokens.is_empty() {
             let matched = self.id_tokens.iter().any(|tok| match tok {
@@ -452,9 +478,12 @@ struct ViewCache {
 }
 
 /// Columnar offline log store backed by cached `Vec<u32>` view indices for fast
-/// filtering, sorting, in-view search, Merge aggregation, plotting, and export.
+/// filtering, sorting, in-view search, Merge aggregation, CDD ISO-TP/UDS reassembly,
+/// plotting, and export.
 pub struct OfflineLogStore {
     frames: ColumnarFrames,
+    /// Original unannotated frames kept only while a CDD/UDS view is active so unload is lossless.
+    base_frames: Option<ColumnarFrames>,
     meta: OfflineLogMetaDto,
     merge_rows: Vec<MergeRowDto>,
     cache: Mutex<ViewCache>,
@@ -556,7 +585,7 @@ impl OfflineLogStore {
                     acc.max_period_us = acc.max_period_us.max(dt);
                 }
                 acc.is_brs = (fl & F_BRS) != 0;
-                acc.len = frames.lens[i];
+                acc.len = frames.lens[i].min(64) as u8;
                 acc.last_idx = i;
             } else {
                 let idx = merge_acc.len();
@@ -569,7 +598,7 @@ impl OfflineLogStore {
                     is_remote: (fl & F_RTR) != 0,
                     is_fd: (fl & F_FD) != 0,
                     is_brs: (fl & F_BRS) != 0,
-                    len: frames.lens[i],
+                    len: frames.lens[i].min(64) as u8,
                     count: 1,
                     last_rel_us: rel_us,
                     period_us: 0,
@@ -654,11 +683,20 @@ impl OfflineLogStore {
             err_frames,
             rx_frames,
             tx_frames,
+            cdd_active: false,
+            cdd_name: None,
+            cdd_req_id: None,
+            cdd_resp_id: None,
+            diag_frames: 0,
+            tp_frames: 0,
         };
 
+        let mut frames = frames;
+        frames.orig_len = n;
         let initial_view: Vec<u32> = (0..n as u32).collect();
         Ok(Self {
             frames,
+            base_frames: None,
             meta,
             merge_rows,
             cache: Mutex::new(ViewCache {
@@ -667,6 +705,67 @@ impl OfflineLogStore {
                 view: initial_view,
             }),
         })
+    }
+
+    /// Rebuilds the view with ISO-TP annotations and synthetic reassembled UDS rows from `cdd`.
+    pub fn apply_cdd(&mut self, cdd: &CddDb) -> Result<OfflineLogMetaDto, String> {
+        let base_ref = self.base_frames.as_ref().unwrap_or(&self.frames);
+        let rebuilt = rebuild_with_cdd(base_ref, cdd)?;
+        if self.base_frames.is_none() {
+            let old = std::mem::replace(&mut self.frames, rebuilt);
+            self.base_frames = Some(old);
+        } else {
+            self.frames = rebuilt;
+        }
+        self.meta.cdd_active = true;
+        self.meta.cdd_name = Some(cdd.file_name.clone());
+        self.meta.cdd_req_id = cdd.request_can_id;
+        self.meta.cdd_resp_id = cdd.response_can_id;
+        self.meta.diag_frames = self.frames.diag_rows.len();
+        self.meta.tp_frames = self.frames.tp_rows.len();
+        self.meta.total_frames = self.frames.len();
+        self.invalidate_view_cache();
+        Ok(self.meta.clone())
+    }
+
+    /// Removes CDD ISO-TP/UDS annotations and restores the original CAN frame table.
+    pub fn clear_cdd(&mut self) -> OfflineLogMetaDto {
+        if let Some(orig) = self.base_frames.take() {
+            self.frames = orig;
+        }
+        self.meta.cdd_active = false;
+        self.meta.cdd_name = None;
+        self.meta.cdd_req_id = None;
+        self.meta.cdd_resp_id = None;
+        self.meta.diag_frames = 0;
+        self.meta.tp_frames = 0;
+        self.meta.total_frames = self.frames.len();
+        self.invalidate_view_cache();
+        self.meta.clone()
+    }
+
+    fn invalidate_view_cache(&self) {
+        let mut cache = self.cache.lock().unwrap();
+        cache.filter_key = None;
+        cache.view.clear();
+    }
+
+    /// Returns unique observed CAN IDs per channel across raw (non-synthetic) frames.
+    pub fn observed_ids_by_channel(&self) -> BTreeMap<u8, HashSet<u32>> {
+        let src = self.base_frames.as_ref().unwrap_or(&self.frames);
+        let n = if src.orig_len == 0 {
+            src.len()
+        } else {
+            src.orig_len.min(src.len())
+        };
+        let mut out: BTreeMap<u8, HashSet<u32>> = BTreeMap::new();
+        for i in 0..n {
+            if (src.flags[i] & F_ERR) != 0 {
+                continue;
+            }
+            out.entry(src.channels[i]).or_default().insert(src.ids[i]);
+        }
+        out
     }
 
     pub fn load_file(
@@ -791,6 +890,18 @@ impl OfflineLogStore {
         } else {
             None
         };
+        let tp = self.frames.tp(idx);
+        let diag = self.frames.diag(idx);
+        let (diag_src, diag_dst, diag_conn) = if let Some(d) = diag {
+            (Some(d.src.clone()), Some(d.dst.clone()), Some(d.conn))
+        } else if let Some(t) = tp {
+            (Some(t.src.clone()), Some(t.dst.clone()), Some(t.conn))
+        } else {
+            (None, None, None)
+        };
+        let raw_slice = self.frames.data_of(idx);
+        // Cap DTO payload at 4096 bytes for huge UDS flash transfers to keep IPC snappy.
+        let data = raw_slice[..raw_slice.len().min(4096)].to_vec();
         TraceRowDto {
             seq: (idx as u64) + 1,
             timestamp_us: rel_us,
@@ -810,7 +921,16 @@ impl OfflineLogStore {
             is_error: (fl & F_ERR) != 0,
             is_esi: (fl & F_ESI) != 0,
             utc_ms,
-            data: self.frames.data_of(idx).to_vec(),
+            tp_kind: tp.map(|t| t.kind.label().to_string()),
+            tp_formatted: self.frames.tp_formatted(idx),
+            diag_type: diag.map(|d| d.uds_type.label().to_string()),
+            diag_name: diag.map(|d| d.name.clone()),
+            diag_service: diag.map(|d| d.service.clone()),
+            diag_id: diag.map(|d| d.diag_id.clone()),
+            diag_src,
+            diag_dst,
+            diag_conn,
+            data,
         }
     }
 
@@ -926,6 +1046,13 @@ impl OfflineLogStore {
             if id_hex.contains(&cleaned) {
                 return true;
             }
+            if let Some(d) = self.frames.diag(row_idx)
+                && (d.name.to_ascii_uppercase().contains(&cleaned)
+                    || d.service.to_ascii_uppercase().contains(&cleaned)
+                    || d.diag_id.to_ascii_uppercase().contains(&cleaned))
+            {
+                return true;
+            }
             if let Some(ref needle) = byte_needle {
                 let data = self.frames.data_of(row_idx);
                 if data.len() >= needle.len() && data.windows(needle.len()).any(|w| w == needle.as_slice()) {
@@ -999,6 +1126,9 @@ impl OfflineLogStore {
         let base_ns = self.frames.base_ns();
         let n = self.frames.len();
         for i in 0..n {
+            if self.frames.is_uds(i) {
+                continue;
+            }
             if self.frames.ids[i] != msg_id {
                 continue;
             }
@@ -1029,7 +1159,7 @@ impl OfflineLogStore {
         });
         for i in 0..n {
             let fl = self.frames.flags[i];
-            if (fl & F_ERR) != 0 {
+            if (fl & F_ERR) != 0 || self.frames.is_uds(i) {
                 continue;
             }
             if let Some(ref c) = cf
@@ -1109,23 +1239,24 @@ fn apply_sort(frames: &ColumnarFrames, view: &mut [u32], sort: OfflineSort) {
             }
         }
         OfflineSortCol::Type => {
-            let rank = |fl: u8| {
-                if (fl & F_ERR) != 0 {
-                    2u8
-                } else if (fl & F_FD) != 0 {
-                    1
+            let rank = |idx: usize| {
+                if frames.is_uds(idx) {
+                    3u8
                 } else {
-                    0
+                    let fl = frames.flags[idx];
+                    if (fl & F_ERR) != 0 {
+                        2u8
+                    } else if (fl & F_FD) != 0 {
+                        1
+                    } else {
+                        0
+                    }
                 }
             };
             if sort.desc {
-                view.sort_unstable_by(|a, b| {
-                    rank(frames.flags[*b as usize]).cmp(&rank(frames.flags[*a as usize]))
-                });
+                view.sort_unstable_by(|a, b| rank(*b as usize).cmp(&rank(*a as usize)));
             } else {
-                view.sort_unstable_by(|a, b| {
-                    rank(frames.flags[*a as usize]).cmp(&rank(frames.flags[*b as usize]))
-                });
+                view.sort_unstable_by(|a, b| rank(*a as usize).cmp(&rank(*b as usize)));
             }
         }
         OfflineSortCol::Dlc => {
@@ -1262,5 +1393,60 @@ mod tests {
         assert_eq!(merge.total, 3); // 3 non-error unique keys
         let frames = s.collect_frames(None);
         assert_eq!(frames.len(), 3); // excludes CAN_ERROR_EXT
+    }
+
+    #[test]
+    fn offline_cdd_reassembly_filters_search_and_clean_unload() {
+        let mut col = ColumnarFrames {
+            file_name: "diag.blf".into(),
+            ..Default::default()
+        };
+        col.push(1_000_000, 0x100, 0, 8, 8, F_RX, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        col.push(2_000_000, 0x7E0, 0, 8, 8, 0, &[0x03, 0x22, 0xF1, 0x90, 0x55, 0x55, 0x55, 0x55]);
+        col.push(3_000_000, 0x7E8, 0, 8, 8, F_RX, &[0x10, 0x0A, 0x62, 0xF1, 0x90, 0x41, 0x42, 0x43]);
+        col.push(4_000_000, 0x7E0, 0, 8, 8, 0, &[0x30, 0x00, 0x00, 0x55, 0x55, 0x55, 0x55, 0x55]);
+        col.push(5_000_000, 0x7E8, 0, 8, 8, F_RX, &[0x21, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x55]);
+        let mut store =
+            OfflineLogStore::from_columnar(col, "/tmp/diag.blf".into(), LogFormat::Blf).unwrap();
+        assert_eq!(store.len(), 5);
+
+        let cdd = CddDb::manual_pair(0x7E0, 0x7E8);
+        let meta = store.apply_cdd(&cdd).unwrap();
+        assert!(meta.cdd_active);
+        assert_eq!(meta.diag_frames, 2);
+        assert_eq!(meta.tp_frames, 4);
+        assert_eq!(store.len(), 7);
+
+        let uds_only = store.query_window(
+            0,
+            20,
+            &TraceFilter {
+                frame_kind: FrameKindFilter::UdsOnly,
+                ..Default::default()
+            },
+            OfflineSort::default(),
+        );
+        assert_eq!(uds_only.total, 2);
+        assert_eq!(uds_only.rows[0].diag_type.as_deref(), Some("req"));
+        assert_eq!(uds_only.rows[1].diag_type.as_deref(), Some("pos"));
+        assert_eq!(uds_only.rows[1].len, 10);
+
+        let found = store.search_in_view(
+            "ReadDataByIdentifier",
+            0,
+            true,
+            &TraceFilter::default(),
+            OfflineSort::default(),
+        );
+        assert!(found.found);
+        assert_eq!(found.total_matches, 2);
+
+        // Exporting excludes synthetic UDS rows
+        assert_eq!(store.collect_frames(None).len(), 5);
+
+        // Unloading CDD restores original frame count cleanly
+        let cleared = store.clear_cdd();
+        assert!(!cleared.cdd_active);
+        assert_eq!(store.len(), 5);
     }
 }

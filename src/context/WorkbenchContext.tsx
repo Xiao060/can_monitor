@@ -5,6 +5,7 @@ import { focusPanelAcrossWindows, type PanelId } from "../utils/panelWindows";
 import type {
   CanChannelConfig,
   DbcDatabase,
+  DbcPickResultDto,
   DeviceEntry,
   PeriodicTxTask,
   PlotSeriesDef,
@@ -196,9 +197,11 @@ interface WorkbenchContextValue {
   refreshDbcs: () => Promise<void>;
   loadDemoDbc: (channel?: number | null) => Promise<void>;
   loadDbcText: (name: string, channel: number | null, content: string) => Promise<void>;
-  pickAndLoadDbc: (channel: number | null) => Promise<{ fileName: string; encoding: string } | null>;
+  pickAndLoadDbc: (channel: number | null) => Promise<DbcPickResultDto | null>;
   removeDbc: (dbId: string) => Promise<void>;
+  removeDbcSourceFile: (sourceFile: string) => Promise<void>;
   setDbcChannel: (dbId: string, channel: number | null) => Promise<void>;
+  setDbcActive: (dbId: string, active: boolean) => Promise<void>;
   plotSeries: PlotSeriesDef[];
   refreshPlotSeries: () => Promise<void>;
   addPlotSeries: (def: PlotSeriesDef) => Promise<void>;
@@ -521,7 +524,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         if (!res) return null;
         setDbcs(res.dbcs);
         broadcastDataSync("dbc");
-        return { fileName: res.fileName, encoding: res.encoding };
+        return res;
       } catch (e) {
         setErrorMsg(String(e));
         return null;
@@ -542,10 +545,34 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [broadcastDataSync]
   );
 
+  const removeDbcSourceFile = useCallback(
+    async (sourceFile: string) => {
+      try {
+        setDbcs(await canApi.removeDbcSourceFile(sourceFile));
+        broadcastDataSync("dbc");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
+
   const setDbcChannel = useCallback(
     async (dbId: string, channel: number | null) => {
       try {
         setDbcs(await canApi.setDbcChannel(dbId, channel));
+        broadcastDataSync("dbc");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [broadcastDataSync]
+  );
+
+  const setDbcActive = useCallback(
+    async (dbId: string, active: boolean) => {
+      try {
+        setDbcs(await canApi.setDbcActive(dbId, active));
         broadcastDataSync("dbc");
       } catch (e) {
         setErrorMsg(String(e));
@@ -593,6 +620,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     if (!isTauriRuntime()) return;
     let unlistenDisplay: (() => void) | null = null;
     let unlistenData: (() => void) | null = null;
+    let unlistenDbcsChanged: (() => void) | null = null;
     listen<{
       sender: string;
       theme: "dark" | "light";
@@ -618,9 +646,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       unlistenData = fn;
     });
 
+    listen<boolean>("can-monitor:dbcs-changed", () => {
+      refreshDbcs();
+    }).then((fn) => {
+      unlistenDbcsChanged = fn;
+    });
+
     return () => {
       unlistenDisplay?.();
       unlistenData?.();
+      unlistenDbcsChanged?.();
     };
   }, [refreshDbcs, refreshPlotSeries]);
 
@@ -799,7 +834,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         loadDbcText,
         pickAndLoadDbc,
         removeDbc,
+        removeDbcSourceFile,
         setDbcChannel,
+        setDbcActive,
         plotSeries,
         refreshPlotSeries,
         addPlotSeries,

@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   Filter,
   FolderOpen,
+  GitCompareArrows,
   Highlighter,
   Layers,
   LineChart,
@@ -21,12 +22,15 @@ import {
   Pause,
   Play,
   Search,
+  Stethoscope,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { canApi, isTauriRuntime } from "../api/canApi";
 import { useWorkbench } from "../context/WorkbenchContext";
 import type {
+  CddSummaryDto,
   DecodedMessageDto,
   ExportLogFormat,
   FrameDirection,
@@ -195,6 +199,19 @@ export function TracePanel() {
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
+  // CDD / Passive ISO-TP UDS popover state
+  const [cddSummary, setCddSummary] = useState<CddSummaryDto | null>(null);
+  const [cddOpen, setCddOpen] = useState(false);
+  const [cddBusy, setCddBusy] = useState(false);
+  const [udsReqInput, setUdsReqInput] = useState("7E0");
+  const [udsRespInput, setUdsRespInput] = useState("7E8");
+  const cddMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const hasArxml = useMemo(
+    () => dbcs.some((d) => d.sourceFormat === "arxml"),
+    [dbcs]
+  );
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inflightRef = useRef(false);
 
@@ -211,7 +228,14 @@ export function TracePanel() {
     () => ({
       channel: chFilter,
       direction: dirFilter,
-      frameKind: !isOffline && kindFilter === "ErrorOnly" ? "All" : kindFilter,
+      frameKind:
+        !isOffline &&
+        (kindFilter === "ErrorOnly" ||
+          kindFilter === "DiagOnly" ||
+          kindFilter === "UdsOnly" ||
+          kindFilter === "TpOnly")
+          ? "All"
+          : kindFilter,
       idQuery: idQuery.trim() ? idQuery.trim() : null,
       idExclude,
       dataPattern: dataPattern.trim() ? dataPattern.trim() : null,
@@ -221,7 +245,7 @@ export function TracePanel() {
     [chFilter, dirFilter, kindFilter, idQuery, idExclude, dataPattern, startSec, endSec, isOffline]
   );
 
-  // Sync offline log metadata on mount & across detached windows
+  // Sync offline log & CDD metadata on mount & across detached windows
   useEffect(() => {
     if (!isTauriRuntime()) return;
     canApi
@@ -229,6 +253,16 @@ export function TracePanel() {
       .then((meta) => {
         if (meta) {
           setOfflineMeta(meta);
+        }
+      })
+      .catch(() => {});
+    canApi
+      .getCddSummary()
+      .then((s) => {
+        if (s) {
+          setCddSummary(s);
+          if (s.requestCanId != null) setUdsReqInput(s.requestCanId.toString(16).toUpperCase());
+          if (s.responseCanId != null) setUdsRespInput(s.responseCanId.toString(16).toUpperCase());
         }
       })
       .catch(() => {});
@@ -244,6 +278,7 @@ export function TracePanel() {
         setLastSearchViewIdx(null);
         setSelectedSeq(null);
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
+        canApi.getCddSummary().then(setCddSummary).catch(() => {});
       } else {
         setSourceMode("live");
       }
@@ -381,6 +416,97 @@ export function TracePanel() {
     document.addEventListener("mousedown", onDocDown);
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [exportOpen]);
+
+  useEffect(() => {
+    if (!cddOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (cddMenuRef.current && !cddMenuRef.current.contains(e.target as Node)) {
+        setCddOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [cddOpen]);
+
+  const handleImportCdd = async () => {
+    if (!isTauriRuntime() || cddBusy) return;
+    setCddBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await canApi.pickAndLoadCdd();
+      if (res) {
+        setCddSummary(res.cdd);
+        if (res.cdd.requestCanId != null) {
+          setUdsReqInput(res.cdd.requestCanId.toString(16).toUpperCase());
+        }
+        if (res.cdd.responseCanId != null) {
+          setUdsRespInput(res.cdd.responseCanId.toString(16).toUpperCase());
+        }
+        if (res.offlineMeta) {
+          setOfflineMeta(res.offlineMeta);
+        }
+        if (res.cdd.active) {
+          setCddOpen(false);
+          setExportNotice(
+            `CDD 已启用：重组 ${res.cdd.reassembledUdsCount.toLocaleString()} 条 UDS`
+          );
+          window.setTimeout(() => setExportNotice(null), 4000);
+        }
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setCddBusy(false);
+    }
+  };
+
+  const handleApplyManualUds = async () => {
+    if (!isTauriRuntime() || cddBusy) return;
+    const req = Number.parseInt(udsReqInput.trim().replace(/^0x/i, ""), 16);
+    const resp = Number.parseInt(udsRespInput.trim().replace(/^0x/i, ""), 16);
+    if (!Number.isFinite(req) || !Number.isFinite(resp)) {
+      setErrorMsg("请输入合法的十六进制请求/响应 CAN ID（例如 7E0 / 7E8）");
+      return;
+    }
+    setCddBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await canApi.configurePassiveUds(req, resp);
+      setCddSummary(res.cdd);
+      if (res.offlineMeta) {
+        setOfflineMeta(res.offlineMeta);
+      }
+      setCddOpen(false);
+      setExportNotice(
+        `被动 UDS 已启用 (0x${req.toString(16).toUpperCase()}↔0x${resp
+          .toString(16)
+          .toUpperCase()})：重组 ${res.cdd.reassembledUdsCount.toLocaleString()} 条`
+      );
+      window.setTimeout(() => setExportNotice(null), 4000);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setCddBusy(false);
+    }
+  };
+
+  const handleClearCdd = async () => {
+    if (!isTauriRuntime() || cddBusy) return;
+    setCddBusy(true);
+    try {
+      const updated = await canApi.clearCdd();
+      setCddSummary(null);
+      if (updated) setOfflineMeta(updated);
+      if (kindFilter === "DiagOnly" || kindFilter === "UdsOnly" || kindFilter === "TpOnly") {
+        setKindFilter("All");
+      }
+      setCddOpen(false);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setCddBusy(false);
+    }
+  };
 
   const hasActiveFilter =
     chFilter !== null ||
@@ -552,10 +678,10 @@ export function TracePanel() {
     return () => window.clearInterval(timer);
   }, [autoScroll, fetchViewport, isOffline, paused, status?.running, viewMode]);
 
-  // Refetch immediately when viewport / filter / sort / DBC / offline log changes
+  // Refetch immediately when viewport / filter / sort / DBC-ARXML / offline log changes
   useEffect(() => {
     fetchViewport(false);
-  }, [visibleStart, filter, offlineSort, viewMode, offlineMeta, dbcs.length, fetchViewport]);
+  }, [visibleStart, filter, offlineSort, viewMode, offlineMeta, dbcs, fetchViewport]);
 
   // Reset offline search state when filter or query changes
   useEffect(() => {
@@ -809,6 +935,117 @@ export function TracePanel() {
             </span>
           )}
 
+          {/* CDD / Passive ISO-TP UDS Popover */}
+          <div ref={cddMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={cddBusy}
+              onClick={() => setCddOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[0.72rem] font-medium ${
+                offlineMeta.cddActive
+                  ? "border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-200"
+                  : "border-indigo-400/50 bg-white text-indigo-800 hover:bg-indigo-500/10 dark:border-indigo-500/40 dark:bg-[#253044] dark:text-indigo-200"
+              }`}
+              title="导入 Vector .cdd 诊断描述文件，或指定 Req/Resp CAN ID 对离线日志进行被动 ISO-TP / UDS 重组"
+            >
+              <Stethoscope className="h-3 w-3" />
+              {offlineMeta.cddActive
+                ? `UDS 重组 (${offlineMeta.diagFrames.toLocaleString()})`
+                : "CDD / UDS重组"}
+            </button>
+
+            {cddOpen && (
+              <div className="absolute left-0 top-full z-40 mt-1 w-80 rounded-md border border-slate-300 bg-white p-2.5 text-xs text-slate-900 shadow-xl dark:border-slate-600 dark:bg-[#1b2230] dark:text-slate-100">
+                <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-1.5 dark:border-slate-700">
+                  <span className="font-semibold">CDD 导入与被动 ISO-TP / UDS 重组</span>
+                  {cddSummary && (
+                    <button
+                      type="button"
+                      onClick={handleClearCdd}
+                      className="text-[0.7rem] text-rose-600 hover:underline dark:text-rose-400"
+                    >
+                      卸载
+                    </button>
+                  )}
+                </div>
+
+                {cddSummary && (
+                  <div className="mb-2 rounded border border-slate-200 bg-slate-50 p-2 text-[0.72rem] dark:border-slate-700 dark:bg-[#141923]">
+                    <div className="truncate font-semibold">{cddSummary.fileName}</div>
+                    <div className="mt-0.5 text-slate-600 dark:text-slate-300">
+                      服务定义: {cddSummary.serviceCount} · 重组 UDS: {offlineMeta.diagFrames} · TP 帧: {offlineMeta.tpFrames}
+                    </div>
+                    {!cddSummary.active && (
+                      <div className="mt-1 text-amber-700 dark:text-amber-300">
+                        此 CDD 未内置 Request/Response CAN-ID，请在下方填入后启用重组。
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={cddBusy}
+                  onClick={handleImportCdd}
+                  className="mb-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded bg-cyan-600 px-2.5 py-1.5 font-medium text-white hover:bg-cyan-500 disabled:opacity-45"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  导入 Vector .cdd 文件
+                </button>
+
+                <div className="border-t border-slate-200 pt-2 dark:border-slate-700">
+                  <div className="mb-1 text-[0.7rem] text-slate-600 dark:text-slate-300">
+                    请求 / 响应 CAN ID（Hex，可覆盖 CDD 或无 CDD 直接按标准 ISO 14229 重组）：
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={udsReqInput}
+                      onChange={(e) => setUdsReqInput(e.target.value)}
+                      placeholder="Req 7E0"
+                      className="w-24 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono-code text-xs uppercase dark:border-slate-600 dark:bg-[#141923]"
+                    />
+                    <span className="text-slate-400">↔</span>
+                    <input
+                      type="text"
+                      value={udsRespInput}
+                      onChange={(e) => setUdsRespInput(e.target.value)}
+                      placeholder="Resp 7E8"
+                      className="w-24 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono-code text-xs uppercase dark:border-slate-600 dark:bg-[#141923]"
+                    />
+                    <button
+                      type="button"
+                      disabled={cddBusy}
+                      onClick={handleApplyManualUds}
+                      className="ml-auto rounded bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-45"
+                    >
+                      重组
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {offlineMeta.cddActive && offlineMeta.cddReqId != null && offlineMeta.cddRespId != null && (
+            <span className="hidden font-mono-code text-[0.7rem] text-cyan-800 lg:inline dark:text-cyan-300">
+              0x{offlineMeta.cddReqId.toString(16).toUpperCase()}↔0x
+              {offlineMeta.cddRespId.toString(16).toUpperCase()}
+            </span>
+          )}
+
+          {hasArxml && (
+            <button
+              type="button"
+              onClick={() => focusPanel("dbc")}
+              className="inline-flex items-center gap-1 rounded border border-violet-500/50 bg-violet-500/15 px-2 py-0.5 text-[0.72rem] font-medium text-violet-800 hover:bg-violet-500/25 dark:text-violet-300"
+              title="前往 DBC/ARXML 面板查看或微调各通道的 Cluster 映射"
+            >
+              <GitCompareArrows className="h-3 w-3" />
+              ARXML 通道映射
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleCloseOfflineLog}
@@ -889,6 +1126,13 @@ export function TracePanel() {
           <option value="ExtendedOnly">仅扩展帧</option>
           <option value="RemoteOnly">仅远程帧</option>
           {isOffline && <option value="ErrorOnly">仅错误帧</option>}
+          {isOffline && offlineMeta?.cddActive && (
+            <>
+              <option value="DiagOnly">仅诊断 (UDS+TP)</option>
+              <option value="UdsOnly">仅重组 UDS</option>
+              <option value="TpOnly">仅传输层 TP</option>
+            </>
+          )}
         </select>
 
         <div className="relative flex items-center">
@@ -1257,6 +1501,22 @@ export function TracePanel() {
               const isSelected = row.seq === selectedSeq;
               const hl = isHighlighted(row.id, row.isExtended, row.data);
               const dec = showDbc ? row.decoded : null;
+              const isUdsRow = !!row.diagType;
+              const rowBg = isSelected
+                ? "bg-sky-500/25"
+                : row.isError
+                  ? "bg-rose-500/12 hover:bg-rose-500/20"
+                  : row.diagType === "neg"
+                    ? "bg-rose-500/15 hover:bg-rose-500/25"
+                    : row.diagType === "pos"
+                      ? "bg-emerald-500/12 hover:bg-emerald-500/20"
+                      : row.diagType === "req"
+                        ? "bg-cyan-500/12 hover:bg-cyan-500/20"
+                        : hl
+                          ? "bg-amber-400/20 dark:bg-amber-500/20"
+                          : vItem.index % 2 === 0
+                            ? "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                            : "bg-slate-50 hover:bg-slate-100 dark:bg-[#19202d] dark:hover:bg-slate-800/70";
               return (
                 <div
                   key={vItem.key}
@@ -1269,17 +1529,7 @@ export function TracePanel() {
                     height: `${rowHeight}px`,
                     transform: `translateY(${vItem.start}px)`,
                   }}
-                  className={`grid cursor-pointer grid-cols-[4.75rem_7.5rem_3.75rem_2.8rem_6.5rem_8.5rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${
-                    isSelected
-                      ? "bg-sky-500/25"
-                      : row.isError
-                        ? "bg-rose-500/12 hover:bg-rose-500/20"
-                        : hl
-                          ? "bg-amber-400/20 dark:bg-amber-500/20"
-                          : vItem.index % 2 === 0
-                            ? "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70"
-                            : "bg-slate-50 hover:bg-slate-100 dark:bg-[#19202d] dark:hover:bg-slate-800/70"
-                  }`}
+                  className={`grid cursor-pointer grid-cols-[4.75rem_7.5rem_3.75rem_2.8rem_6.5rem_8.5rem_2.8rem_1fr_13.5rem] items-center border-b border-slate-200/80 px-2 dark:border-slate-700/60 ${rowBg}`}
                 >
                   <span className="text-slate-600 dark:text-slate-300">{row.seq}</span>
                   <span
@@ -1289,7 +1539,9 @@ export function TracePanel() {
                     {tsMode === "utc" && row.utcMs != null
                       ? formatUtcShort(row.utcMs)
                       : tsMode === "delta"
-                        ? formatDelta(row.deltaUs)
+                        ? isUdsRow
+                          ? "-"
+                          : formatDelta(row.deltaUs)
                         : formatTimestamp(row.timestampUs)}
                   </span>
                   <span>
@@ -1305,66 +1557,121 @@ export function TracePanel() {
                     className={`font-semibold ${
                       row.isError
                         ? "text-rose-600 dark:text-rose-400"
-                        : row.direction === "Tx"
-                          ? "text-amber-700 dark:text-amber-300"
-                          : "text-sky-700 dark:text-sky-300"
+                        : isUdsRow
+                          ? row.diagType === "neg"
+                            ? "text-rose-600 dark:text-rose-300"
+                            : row.diagType === "pos"
+                              ? "text-emerald-700 dark:text-emerald-300"
+                              : "text-cyan-700 dark:text-cyan-300"
+                          : row.direction === "Tx"
+                            ? "text-amber-700 dark:text-amber-300"
+                            : "text-sky-700 dark:text-sky-300"
                     }`}
                   >
-                    {row.isError ? "ERR" : row.direction.toUpperCase()}
+                    {row.isError ? "ERR" : isUdsRow ? "UDS" : row.direction.toUpperCase()}
                   </span>
                   <span className="font-semibold text-slate-950 dark:text-white">
                     {formatId(row.id, row.isExtended)}
                   </span>
                   <span className="flex items-center gap-1 text-[0.6875rem]">
-                    {row.isError ? (
+                    {isUdsRow ? (
+                      <>
+                        <span
+                          className={`rounded px-1 font-semibold uppercase ${
+                            row.diagType === "neg"
+                              ? "bg-rose-600/25 text-rose-800 dark:text-rose-200"
+                              : row.diagType === "pos"
+                                ? "bg-emerald-600/25 text-emerald-800 dark:text-emerald-200"
+                                : "bg-cyan-600/25 text-cyan-800 dark:text-cyan-200"
+                          }`}
+                        >
+                          UDS.{row.diagType}
+                        </span>
+                        {row.diagSrc && row.diagDst && (
+                          <span className="truncate text-[0.65rem] text-slate-600 dark:text-slate-300">
+                            {row.diagSrc}→{row.diagDst}
+                          </span>
+                        )}
+                      </>
+                    ) : row.isError ? (
                       <span className="rounded bg-rose-600/25 px-1 font-semibold text-rose-800 dark:text-rose-200">
                         ERR
                       </span>
                     ) : (
-                      <span
-                        className={`rounded px-1 font-medium ${
-                          row.isFd
-                            ? "bg-violet-500/25 text-violet-800 dark:text-violet-200"
-                            : "bg-slate-500/20 text-slate-700 dark:text-slate-200"
-                        }`}
-                      >
-                        {row.isFd ? "FD" : "CAN"}
-                      </span>
-                    )}
-                    {row.isBrs && (
-                      <span className="rounded bg-amber-500/25 px-1 font-medium text-amber-800 dark:text-amber-200">
-                        BRS
-                      </span>
-                    )}
-                    {row.isEsi && (
-                      <span className="rounded bg-orange-500/25 px-1 font-medium text-orange-800 dark:text-orange-200">
-                        ESI
-                      </span>
-                    )}
-                    <span className="rounded bg-slate-500/20 px-1 text-slate-700 dark:text-slate-200">
-                      {row.isExtended ? "EXT" : "STD"}
-                    </span>
-                    {row.isRemote && (
-                      <span className="rounded bg-rose-500/25 px-1 font-medium text-rose-700 dark:text-rose-200">
-                        RTR
-                      </span>
+                      <>
+                        <span
+                          className={`rounded px-1 font-medium ${
+                            row.isFd
+                              ? "bg-violet-500/25 text-violet-800 dark:text-violet-200"
+                              : "bg-slate-500/20 text-slate-700 dark:text-slate-200"
+                          }`}
+                        >
+                          {row.isFd ? "FD" : "CAN"}
+                        </span>
+                        {row.tpKind && (
+                          <span className="rounded bg-indigo-500/25 px-1 font-semibold text-indigo-800 dark:text-indigo-200">
+                            {row.tpKind}
+                          </span>
+                        )}
+                        {row.isBrs && (
+                          <span className="rounded bg-amber-500/25 px-1 font-medium text-amber-800 dark:text-amber-200">
+                            BRS
+                          </span>
+                        )}
+                        {row.isEsi && (
+                          <span className="rounded bg-orange-500/25 px-1 font-medium text-orange-800 dark:text-orange-200">
+                            ESI
+                          </span>
+                        )}
+                        {!row.tpKind && (
+                          <span className="rounded bg-slate-500/20 px-1 text-slate-700 dark:text-slate-200">
+                            {row.isExtended ? "EXT" : "STD"}
+                          </span>
+                        )}
+                        {row.isRemote && (
+                          <span className="rounded bg-rose-500/25 px-1 font-medium text-rose-700 dark:text-rose-200">
+                            RTR
+                          </span>
+                        )}
+                      </>
                     )}
                   </span>
                   <span className="pr-2 text-right text-slate-700 dark:text-slate-200">
                     {row.len}
                   </span>
                   <span className="truncate whitespace-pre text-slate-900 dark:text-slate-100">
-                    {formatHexGrouped(row.data)}
+                    {row.tpFormatted ?? formatHexGrouped(row.data)}
                   </span>
                   <span
                     className="truncate text-[0.75rem]"
                     title={
-                      dec
-                        ? `${dec.messageName}: ${dec.signals.map((s) => `${s.name}=${s.formatted}`).join(", ")}`
-                        : formatAscii(row.data)
+                      isUdsRow
+                        ? `${row.diagName ?? ""} [${row.diagId ?? ""}] ${row.diagSrc ?? ""}→${row.diagDst ?? ""} #${row.diagConn ?? ""}`
+                        : dec
+                          ? `${dec.messageName}: ${dec.signals.map((s) => `${s.name}=${s.formatted}`).join(", ")}`
+                          : formatAscii(row.data)
                     }
                   >
-                    {dec ? (
+                    {isUdsRow ? (
+                      <span className="inline-flex items-center gap-1">
+                        {row.diagId && (
+                          <span className="rounded bg-slate-500/20 px-1 font-mono-code text-[0.6875rem] font-semibold text-slate-800 dark:text-slate-200">
+                            {row.diagId}
+                          </span>
+                        )}
+                        <span
+                          className={`truncate font-sans font-semibold ${
+                            row.diagType === "neg"
+                              ? "text-rose-700 dark:text-rose-300"
+                              : row.diagType === "pos"
+                                ? "text-emerald-800 dark:text-emerald-300"
+                                : "text-cyan-800 dark:text-cyan-300"
+                          }`}
+                        >
+                          {row.diagName}
+                        </span>
+                      </span>
+                    ) : dec ? (
                       <span className="inline-flex items-center gap-1">
                         <span className="rounded bg-teal-500/20 px-1 font-sans text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
                           {dec.messageName}
@@ -1603,15 +1910,36 @@ export function TracePanel() {
                   {formatUtcFull(sel.utcMs)}
                 </span>
               )}
+              {"diagType" in sel && sel.diagType && (
+                <span className="rounded bg-cyan-500/20 px-1.5 py-0 font-sans text-[0.6875rem] font-semibold text-cyan-800 dark:text-cyan-200">
+                  UDS.{sel.diagType} · {sel.diagName} · {sel.diagSrc}→{sel.diagDst} (#{sel.diagConn})
+                </span>
+              )}
+              {"tpKind" in sel && sel.tpKind && (
+                <span className="rounded bg-indigo-500/20 px-1.5 py-0 font-sans text-[0.6875rem] font-semibold text-indigo-800 dark:text-indigo-200">
+                  ISO-TP {sel.tpKind} · {sel.diagSrc}→{sel.diagDst} (#{sel.diagConn})
+                </span>
+              )}
               {dec && (
                 <span className="rounded bg-teal-500/20 px-1.5 py-0 text-[0.6875rem] font-semibold text-teal-800 dark:text-teal-300">
                   {dec.messageName} · {dec.dbName}
                 </span>
               )}
               <span className="flex-1 select-text truncate text-slate-900 dark:text-slate-100">
-                {formatHexGrouped(sel.data)}
+                {"tpFormatted" in sel && sel.tpFormatted
+                  ? sel.tpFormatted
+                  : formatHexGrouped(sel.data)}
               </span>
             </div>
+            {"diagType" in sel && sel.diagType && sel.data.length > 0 && (
+              <div className="mt-1 flex items-center gap-3 border-t border-slate-300/70 pt-1 text-[0.72rem] text-slate-700 dark:border-slate-700 dark:text-slate-300">
+                <span className="font-sans font-semibold">服务: {sel.diagService}</span>
+                <span>Diag ID: {sel.diagId}</span>
+                <span className="flex-1 select-text truncate">
+                  ASCII: {formatAscii(sel.data)}
+                </span>
+              </div>
+            )}
             {dec && dec.signals.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-slate-300/70 pt-1.5 dark:border-slate-700">
                 {dec.signals.map((sig) => (

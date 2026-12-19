@@ -233,7 +233,10 @@ export type FrameKindFilter =
   | "BrsOnly"
   | "ExtendedOnly"
   | "RemoteOnly"
-  | "ErrorOnly";
+  | "ErrorOnly"
+  | "DiagOnly"
+  | "UdsOnly"
+  | "TpOnly";
 
 export interface TraceFilter {
   channel: number | null;
@@ -330,6 +333,15 @@ export interface TraceRowDto {
   isError?: boolean;
   isEsi?: boolean;
   utcMs?: number | null;
+  tpKind?: string | null;
+  tpFormatted?: string | null;
+  diagType?: string | null;
+  diagName?: string | null;
+  diagService?: string | null;
+  diagId?: string | null;
+  diagSrc?: string | null;
+  diagDst?: string | null;
+  diagConn?: number | null;
   data: number[];
   decoded?: DecodedMessageDto | null;
 }
@@ -380,11 +392,45 @@ export interface DbcMessage {
   comment: string | null;
 }
 
+export type DatabaseFormat = "dbc" | "arxml";
+
 export interface DbcDatabase {
   dbId: string;
   name: string;
   channel: number | null;
+  sourceFormat?: DatabaseFormat;
+  sourceFile?: string | null;
+  clusterName?: string | null;
+  active?: boolean;
   messages: DbcMessage[];
+}
+
+export interface ChannelClusterOptionDto {
+  dbId: string;
+  clusterName: string;
+  messageCount: number;
+  score: number;
+  coverage: number;
+  precision: number;
+}
+
+export interface ChannelSuggestionDto {
+  channel: number;
+  observedIds: number;
+  bestDbId: string | null;
+  bestClusterName: string | null;
+  score: number;
+  coverage: number;
+  precision: number;
+  autoRecommended: boolean;
+  assignedDbId: string | null;
+  candidates: ChannelClusterOptionDto[];
+}
+
+export interface ArxmlMapResultDto {
+  dbcs: DbcDatabase[];
+  suggestions: ChannelSuggestionDto[];
+  mappedChannels: number;
 }
 
 export interface DecodedSignalDto {
@@ -481,6 +527,29 @@ export interface OfflineLogMetaDto {
   errFrames: number;
   rxFrames: number;
   txFrames: number;
+  cddActive: boolean;
+  cddName: string | null;
+  cddReqId: number | null;
+  cddRespId: number | null;
+  diagFrames: number;
+  tpFrames: number;
+}
+
+export interface CddSummaryDto {
+  loaded: boolean;
+  fileName: string;
+  active: boolean;
+  requestCanId: number | null;
+  responseCanId: number | null;
+  serviceCount: number;
+  reassembledUdsCount: number;
+  tpFrameCount: number;
+}
+
+export interface CddLoadResultDto {
+  cdd: CddSummaryDto;
+  offlineMeta: OfflineLogMetaDto | null;
+  encoding: string;
 }
 
 export interface OfflineSearchResultDto {
@@ -705,6 +774,10 @@ export interface DbcPickResultDto {
   dbcs: DbcDatabase[];
   fileName: string;
   encoding: string;
+  format: DatabaseFormat;
+  clusterCount: number;
+  autoMappedChannels: number;
+  warnings: string[];
 }
 
 export interface EdsPickResultDto {

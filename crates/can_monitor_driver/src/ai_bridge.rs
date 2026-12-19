@@ -270,7 +270,7 @@ pub fn enrich_trace_row(row: &TraceRowDto, dbc: &DbcManager) -> AiFrameSampleDto
         is_extended: row.is_extended,
         is_fd: row.is_fd,
         is_brs: row.is_brs,
-        len: row.len,
+        len: row.len.min(255) as u8,
         data_hex: hex_spaced(&row.data),
         decoded: dbc.decode_frame(row.channel, row.id, row.is_extended, &row.data),
     }
@@ -410,7 +410,7 @@ pub fn load_dbcs_into(
             .and_then(|s| s.to_str())
             .unwrap_or(p)
             .to_string();
-        dbc.add_dbc(name.clone(), None, &text)?;
+        dbc.add_database(name.clone(), None, &text)?;
         loaded.push((name, enc.to_string()));
     }
     Ok(loaded)
@@ -458,6 +458,9 @@ pub fn analyze_log_file(
     for f in frames {
         store.push(f);
     }
+    if dbc.has_arxml() {
+        dbc.auto_map_arxml_channels(&store.observed_ids_by_channel());
+    }
     Ok(build_ai_bus_summary(&store, &dbc, &proto, filter, sample_limit))
 }
 
@@ -493,6 +496,9 @@ pub fn parse_filter_from_json(args: &Value) -> TraceFilter {
         Some("ExtendedOnly") => FrameKindFilter::ExtendedOnly,
         Some("RemoteOnly") => FrameKindFilter::RemoteOnly,
         Some("ErrorOnly") => FrameKindFilter::ErrorOnly,
+        Some("DiagOnly") => FrameKindFilter::DiagOnly,
+        Some("UdsOnly") => FrameKindFilter::UdsOnly,
+        Some("TpOnly") => FrameKindFilter::TpOnly,
         _ => FrameKindFilter::All,
     };
     TraceFilter {
@@ -672,21 +678,37 @@ pub fn dispatch_tool(
                 return Err("请提供 path、content 或设置 demo: true".into());
             };
 
-            let db = handle.dbc.write().unwrap().add_dbc(name, channel, &text)?;
+            let mut mgr = handle.dbc.write().unwrap();
+            let imp = mgr.add_database(name.clone(), channel, &text)?;
+            if mgr.has_arxml() {
+                let obs = handle.store.read().unwrap().observed_ids_by_channel();
+                if !obs.is_empty() {
+                    mgr.auto_map_arxml_channels(&obs);
+                }
+            }
+            let added_dbs: Vec<_> = mgr
+                .list()
+                .into_iter()
+                .filter(|d| imp.added_db_ids.contains(&d.db_id))
+                .collect();
+            let first = added_dbs.first();
             Ok(json!({
-                "dbId": db.db_id,
-                "name": db.name,
+                "format": imp.format,
+                "clusterCount": imp.cluster_count,
+                "warnings": imp.warnings,
+                "dbId": first.map(|d| d.db_id.as_str()),
+                "name": name,
                 "encoding": enc,
-                "channel": db.channel,
-                "messageCount": db.messages.len(),
-                "messages": db.messages.iter().map(|m| json!({
+                "channel": first.and_then(|d| d.channel),
+                "messageCount": added_dbs.iter().map(|d| d.messages.len()).sum::<usize>(),
+                "messages": first.map(|d| d.messages.iter().map(|m| json!({
                     "idHex": format!("0x{:X}", m.id),
                     "name": m.name,
                     "dlc": m.dlc,
                     "isFd": m.is_fd,
                     "isExtended": m.is_extended,
                     "signals": m.signals.iter().map(|s| &s.name).collect::<Vec<_>>()
-                })).collect::<Vec<_>>()
+                })).collect::<Vec<_>>()).unwrap_or_default()
             }))
         }
         "can_get_summary" => {

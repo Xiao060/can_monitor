@@ -1,6 +1,6 @@
 mod files;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -12,7 +12,10 @@ use can_monitor_core::CustomTiming;
 use can_monitor_core::store::{
     FrameStore, MergeRowDto, MergeSnapshotDto, TraceFilter, TraceRowDto, TraceWindowDto,
 };
-use can_monitor_dbc::{BUILTIN_DEMO_DBC, DbcDatabase, DbcManager, DecodedMessageDto};
+use can_monitor_dbc::{
+    BUILTIN_DEMO_DBC, ChannelSuggestionDto, DatabaseFormat, DbcDatabase, DbcManager,
+    DecodedMessageDto,
+};
 use can_monitor_driver::{
     BaudDetectResult, CanSession, CanSessionHandle, DeviceEntry, HwFilterConfigDto, LocalApiInfo,
     LocalApiServer, PeriodicTxTask, PlotSeriesDef, PlotSnapshotDto, PlotStore, ProtoHub,
@@ -20,8 +23,8 @@ use can_monitor_driver::{
     StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
 };
 use can_monitor_log::{
-    ExportTraceResult, LogFormat, OfflineLogMetaDto, OfflineLogStore, OfflineSearchResultDto,
-    OfflineSort, export_frames_to_file,
+    CddDb, CddSummaryDto, ExportTraceResult, LogFormat, OfflineLogMetaDto, OfflineLogStore,
+    OfflineSearchResultDto, OfflineSort, export_frames_to_file, parse_cdd,
 };
 use can_monitor_proto::canopen::{
     CanOpenSnapshotDto, EdsSummaryDto, SdoResultDto, build_nmt_frame, build_sync_frame,
@@ -57,6 +60,7 @@ struct AppState {
     proto: Arc<ProtoHub>,
     offline_log: Arc<RwLock<Option<OfflineLogStore>>>,
     offline_import: Arc<OfflineImportState>,
+    cdd: Arc<RwLock<Option<CddDb>>>,
     local_api: Mutex<Option<LocalApiServer>>,
 }
 
@@ -94,6 +98,7 @@ impl AppState {
             proto,
             offline_log: Arc::new(RwLock::new(None)),
             offline_import: Arc::new(OfflineImportState::default()),
+            cdd: Arc::new(RwLock::new(None)),
             local_api: Mutex::new(local_api),
         }
     }
@@ -155,6 +160,26 @@ struct EncodedDbcFrameDto {
 struct DbcPickResultDto {
     dbcs: Vec<DbcDatabase>,
     file_name: String,
+    encoding: String,
+    format: DatabaseFormat,
+    cluster_count: usize,
+    auto_mapped_channels: usize,
+    warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArxmlMapResultDto {
+    dbcs: Vec<DbcDatabase>,
+    suggestions: Vec<ChannelSuggestionDto>,
+    mapped_channels: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CddLoadResultDto {
+    cdd: CddSummaryDto,
+    offline_meta: Option<OfflineLogMetaDto>,
     encoding: String,
 }
 
@@ -313,7 +338,7 @@ fn enrich_trace_window(win: TraceWindowDto, dbc: &DbcManager) -> EnrichedTraceWi
         .rows
         .into_iter()
         .map(|base| {
-            let decoded = if base.is_error {
+            let decoded = if base.is_error || base.diag_type.is_some() {
                 None
             } else {
                 dbc.decode_frame(base.channel, base.id, base.is_extended, &base.data)
@@ -383,28 +408,65 @@ fn calc_custom_timing(
     })
 }
 
-// ---------- Phase 3: DBC Database Commands ----------
+// ---------- Phase 3: DBC & AUTOSAR ARXML Database Commands ----------
+
+fn collect_observed_ids(
+    store: &Arc<RwLock<FrameStore>>,
+    offline_log: &Arc<RwLock<Option<OfflineLogStore>>>,
+    source: Option<&str>,
+) -> BTreeMap<u8, HashSet<u32>> {
+    match source {
+        Some("live") => store.read().unwrap().observed_ids_by_channel(),
+        Some("offline") => offline_log
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(OfflineLogStore::observed_ids_by_channel)
+            .unwrap_or_default(),
+        _ => {
+            if let Some(ref off) = *offline_log.read().unwrap() {
+                let ids = off.observed_ids_by_channel();
+                if !ids.is_empty() {
+                    return ids;
+                }
+            }
+            store.read().unwrap().observed_ids_by_channel()
+        }
+    }
+}
 
 #[tauri::command]
 fn load_dbc_text(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     channel: Option<u8>,
     content: String,
 ) -> Result<Vec<DbcDatabase>, String> {
     let mut dbc = state.dbc.write().unwrap();
-    dbc.add_dbc(name, channel, &content)?;
-    Ok(dbc.list())
+    let imp = dbc.add_database(name, channel, &content)?;
+    if imp.format == DatabaseFormat::Arxml {
+        let obs = collect_observed_ids(&state.store, &state.offline_log, None);
+        if !obs.is_empty() {
+            dbc.auto_map_arxml_channels(&obs);
+        }
+    }
+    let list = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    Ok(list)
 }
 
 #[tauri::command]
 fn load_demo_dbc(
+    app: AppHandle,
     state: State<'_, AppState>,
     channel: Option<u8>,
 ) -> Result<Vec<DbcDatabase>, String> {
     let mut dbc = state.dbc.write().unwrap();
     dbc.add_dbc("demo_powertrain_fd.dbc".into(), channel, BUILTIN_DEMO_DBC)?;
-    Ok(dbc.list())
+    let list = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    Ok(list)
 }
 
 #[tauri::command]
@@ -413,21 +475,105 @@ fn list_dbcs(state: State<'_, AppState>) -> Vec<DbcDatabase> {
 }
 
 #[tauri::command]
-fn remove_dbc(state: State<'_, AppState>, db_id: String) -> Vec<DbcDatabase> {
+fn remove_dbc(app: AppHandle, state: State<'_, AppState>, db_id: String) -> Vec<DbcDatabase> {
     let mut dbc = state.dbc.write().unwrap();
     dbc.remove_dbc(&db_id);
-    dbc.list()
+    let list = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    list
+}
+
+#[tauri::command]
+fn remove_dbc_source_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_file: String,
+) -> Vec<DbcDatabase> {
+    let mut dbc = state.dbc.write().unwrap();
+    dbc.remove_source_file(&source_file);
+    let list = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    list
 }
 
 #[tauri::command]
 fn set_dbc_channel(
+    app: AppHandle,
     state: State<'_, AppState>,
     db_id: String,
     channel: Option<u8>,
 ) -> Vec<DbcDatabase> {
     let mut dbc = state.dbc.write().unwrap();
     dbc.set_channel(&db_id, channel);
-    dbc.list()
+    let list = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    list
+}
+
+#[tauri::command]
+fn set_dbc_active(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    db_id: String,
+    active: bool,
+) -> Vec<DbcDatabase> {
+    let mut dbc = state.dbc.write().unwrap();
+    dbc.set_active(&db_id, active);
+    let list = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    list
+}
+
+#[tauri::command]
+fn get_arxml_channel_suggestions(
+    state: State<'_, AppState>,
+    source: Option<String>,
+) -> Vec<ChannelSuggestionDto> {
+    let obs = collect_observed_ids(&state.store, &state.offline_log, source.as_deref());
+    state.dbc.read().unwrap().suggest_arxml_channels(&obs)
+}
+
+#[tauri::command]
+fn auto_map_arxml_channels(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source: Option<String>,
+) -> ArxmlMapResultDto {
+    let obs = collect_observed_ids(&state.store, &state.offline_log, source.as_deref());
+    let mut dbc = state.dbc.write().unwrap();
+    let (suggestions, mapped_channels) = dbc.auto_map_arxml_channels(&obs);
+    let dbcs = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    ArxmlMapResultDto {
+        dbcs,
+        suggestions,
+        mapped_channels,
+    }
+}
+
+#[tauri::command]
+fn apply_arxml_channel_map(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mappings: HashMap<u8, String>,
+    source: Option<String>,
+) -> ArxmlMapResultDto {
+    let obs = collect_observed_ids(&state.store, &state.offline_log, source.as_deref());
+    let mut dbc = state.dbc.write().unwrap();
+    let btree: BTreeMap<u8, String> = mappings
+        .into_iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .collect();
+    let mapped_channels = btree.len();
+    dbc.set_arxml_channel_map(btree);
+    let suggestions = dbc.suggest_arxml_channels(&obs);
+    let dbcs = dbc.list();
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    ArxmlMapResultDto {
+        dbcs,
+        suggestions,
+        mapped_channels,
+    }
 }
 
 #[tauri::command]
@@ -498,6 +644,8 @@ async fn load_offline_path(
     app: AppHandle,
     offline_log: Arc<RwLock<Option<OfflineLogStore>>>,
     import_state: Arc<OfflineImportState>,
+    dbc: Arc<RwLock<DbcManager>>,
+    cdd: Arc<RwLock<Option<CddDb>>>,
     path: PathBuf,
 ) -> Result<OfflineLogMetaDto, String> {
     if import_state
@@ -516,21 +664,39 @@ async fn load_offline_path(
     *import_state.file_name.lock().unwrap() = Some(fname);
 
     let imp = Arc::clone(&import_state);
+    let active_cdd = cdd.read().unwrap().clone().filter(|c| c.active());
     let res = run_blocking(move || {
         let mut on_progress = |p: f32| {
             let m = (p.clamp(0.0, 1.0) * 1000.0).round() as u32;
             imp.progress_milli.store(m, Ordering::Relaxed);
         };
-        let loaded = OfflineLogStore::load_file(&path, &mut on_progress, &imp.cancel);
+        let mut loaded = OfflineLogStore::load_file(&path, &mut on_progress, &imp.cancel)?;
+        if let Some(ref c) = active_cdd {
+            let _ = loaded.apply_cdd(c);
+        }
         imp.loading.store(false, Ordering::Release);
-        loaded
+        Ok(loaded)
     })
     .await;
 
     match res {
         Ok(store) => {
+            let obs = store.observed_ids_by_channel();
             let meta = store.meta();
             *offline_log.write().unwrap() = Some(store);
+            // Automatically map ARXML clusters (>90% precision) to the loaded log's channels
+            let mapped = {
+                let mut mgr = dbc.write().unwrap();
+                if mgr.has_arxml() && !obs.is_empty() {
+                    let (_, n) = mgr.auto_map_arxml_channels(&obs);
+                    n
+                } else {
+                    0
+                }
+            };
+            if mapped > 0 {
+                let _ = app.emit("can-monitor:dbcs-changed", true);
+            }
             let _ = app.emit("can-monitor:offline-log-changed", &meta);
             Ok(meta)
         }
@@ -559,6 +725,8 @@ async fn import_log_dialog(
         app,
         Arc::clone(&state.offline_log),
         Arc::clone(&state.offline_import),
+        Arc::clone(&state.dbc),
+        Arc::clone(&state.cdd),
         path,
     )
     .await?;
@@ -579,6 +747,8 @@ async fn import_log_file(
         app,
         Arc::clone(&state.offline_log),
         Arc::clone(&state.offline_import),
+        Arc::clone(&state.dbc),
+        Arc::clone(&state.cdd),
         PathBuf::from(trimmed),
     )
     .await
@@ -969,14 +1139,23 @@ fn unix_now_secs() -> u64 {
 
 #[tauri::command]
 async fn pick_and_load_dbc(
+    app: AppHandle,
     state: State<'_, AppState>,
     channel: Option<u8>,
 ) -> Result<Option<DbcPickResultDto>, String> {
-    let Some(path) = files::pick_open_file("选择 DBC 数据库文件", "Vector DBC (*.dbc)", &["dbc", "txt"]).await else {
+    let Some(path) = files::pick_open_file(
+        "选择 DBC / AUTOSAR ARXML 数据库文件",
+        "CAN 数据库 (*.dbc, *.arxml)",
+        &["dbc", "arxml", "txt"],
+    )
+    .await
+    else {
         return Ok(None);
     };
     let dbc = Arc::clone(&state.dbc);
-    run_blocking(move || {
+    let store = Arc::clone(&state.store);
+    let offline_log = Arc::clone(&state.offline_log);
+    let res = run_blocking(move || {
         let (content, encoding) = files::read_text_file_smart(&path)?;
         let file_name = path
             .file_name()
@@ -984,14 +1163,152 @@ async fn pick_and_load_dbc(
             .unwrap_or("imported.dbc")
             .to_string();
         let mut mgr = dbc.write().unwrap();
-        mgr.add_dbc(file_name.clone(), channel, &content)?;
-        Ok(Some(DbcPickResultDto {
+        let imp = mgr.add_database(file_name.clone(), channel, &content)?;
+        let auto_mapped_channels = if imp.format == DatabaseFormat::Arxml {
+            let obs = collect_observed_ids(&store, &offline_log, None);
+            if !obs.is_empty() {
+                mgr.auto_map_arxml_channels(&obs).1
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        Ok(DbcPickResultDto {
             dbcs: mgr.list(),
             file_name,
             encoding: encoding.to_string(),
-        }))
+            format: imp.format,
+            cluster_count: imp.cluster_count,
+            auto_mapped_channels,
+            warnings: imp.warnings,
+        })
     })
+    .await?;
+    let _ = app.emit("can-monitor:dbcs-changed", true);
+    Ok(Some(res))
+}
+
+#[tauri::command]
+async fn pick_and_load_cdd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<CddLoadResultDto>, String> {
+    let Some(path) = files::pick_open_file(
+        "选择 Vector CANdela CDD 诊断描述文件",
+        "CANdela CDD (*.cdd, *.xml)",
+        &["cdd", "xml"],
+    )
     .await
+    else {
+        return Ok(None);
+    };
+    let cdd_arc = Arc::clone(&state.cdd);
+    let offline_arc = Arc::clone(&state.offline_log);
+    let res = run_blocking(move || {
+        let (content, encoding) = files::read_text_file_smart(&path)?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("imported.cdd")
+            .to_string();
+        let db = parse_cdd(&content, &file_name)?;
+        *cdd_arc.write().unwrap() = Some(db.clone());
+        let mut offline_meta = None;
+        let mut uds_count = 0usize;
+        let mut tp_count = 0usize;
+        if db.active()
+            && let Some(ref mut off) = *offline_arc.write().unwrap()
+        {
+            let meta = off.apply_cdd(&db)?;
+            uds_count = meta.diag_frames;
+            tp_count = meta.tp_frames;
+            offline_meta = Some(meta);
+        }
+        Ok(CddLoadResultDto {
+            cdd: db.summary(uds_count, tp_count),
+            offline_meta,
+            encoding: encoding.to_string(),
+        })
+    })
+    .await?;
+    if let Some(ref meta) = res.offline_meta {
+        let _ = app.emit("can-monitor:offline-log-changed", meta);
+    }
+    Ok(Some(res))
+}
+
+#[tauri::command]
+async fn configure_passive_uds(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req_id: u32,
+    resp_id: u32,
+) -> Result<CddLoadResultDto, String> {
+    let cdd_arc = Arc::clone(&state.cdd);
+    let offline_arc = Arc::clone(&state.offline_log);
+    let res = run_blocking(move || {
+        let next_db = {
+            let mut guard = cdd_arc.write().unwrap();
+            let updated = match guard.as_ref() {
+                Some(existing) => existing.with_id_override(Some(req_id), Some(resp_id)),
+                None => CddDb::manual_pair(req_id, resp_id),
+            };
+            *guard = Some(updated.clone());
+            updated
+        };
+        let mut offline_meta = None;
+        let mut uds_count = 0usize;
+        let mut tp_count = 0usize;
+        if let Some(ref mut off) = *offline_arc.write().unwrap() {
+            let meta = off.apply_cdd(&next_db)?;
+            uds_count = meta.diag_frames;
+            tp_count = meta.tp_frames;
+            offline_meta = Some(meta);
+        }
+        Ok(CddLoadResultDto {
+            cdd: next_db.summary(uds_count, tp_count),
+            offline_meta,
+            encoding: "manual".into(),
+        })
+    })
+    .await?;
+    if let Some(ref meta) = res.offline_meta {
+        let _ = app.emit("can-monitor:offline-log-changed", meta);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_cdd_summary(state: State<'_, AppState>) -> Option<CddSummaryDto> {
+    let guard = state.cdd.read().unwrap();
+    let db = guard.as_ref()?;
+    let (uds_count, tp_count) = state
+        .offline_log
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|o| {
+            let m = o.meta();
+            (m.diag_frames, m.tp_frames)
+        })
+        .unwrap_or((0, 0));
+    Some(db.summary(uds_count, tp_count))
+}
+
+#[tauri::command]
+fn clear_cdd(app: AppHandle, state: State<'_, AppState>) -> Option<OfflineLogMetaDto> {
+    *state.cdd.write().unwrap() = None;
+    let updated = state
+        .offline_log
+        .write()
+        .unwrap()
+        .as_mut()
+        .map(OfflineLogStore::clear_cdd);
+    if let Some(ref meta) = updated {
+        let _ = app.emit("can-monitor:offline-log-changed", meta);
+    }
+    updated
 }
 
 #[tauri::command]
@@ -1223,7 +1540,12 @@ pub fn run() {
             load_demo_dbc,
             list_dbcs,
             remove_dbc,
+            remove_dbc_source_file,
             set_dbc_channel,
+            set_dbc_active,
+            get_arxml_channel_suggestions,
+            auto_map_arxml_channels,
+            apply_arxml_channel_map,
             encode_dbc_message,
             add_plot_series,
             remove_plot_series,
@@ -1265,6 +1587,10 @@ pub fn run() {
             j1939_send_bam,
             j1939_inject_demo,
             pick_and_load_dbc,
+            pick_and_load_cdd,
+            configure_passive_uds,
+            get_cdd_summary,
+            clear_cdd,
             pick_and_load_eds,
             export_trace_dialog,
             save_plot_csv_dialog,

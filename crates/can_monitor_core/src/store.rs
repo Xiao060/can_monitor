@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,7 @@ pub struct TraceRowDto {
     pub channel: u8,
     pub direction: FrameDirection,
     pub id: u32,
-    pub len: u8,
+    pub len: u32,
     pub is_extended: bool,
     pub is_remote: bool,
     pub is_fd: bool,
@@ -33,6 +33,24 @@ pub struct TraceRowDto {
     pub is_esi: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tp_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tp_formatted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_src: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_dst: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_conn: Option<u32>,
     pub data: Vec<u8>,
 }
 
@@ -45,7 +63,7 @@ impl From<&StoredFrame> for TraceRowDto {
             channel: s.frame.channel,
             direction: s.frame.direction,
             id: s.frame.id,
-            len: s.frame.len,
+            len: s.frame.len as u32,
             is_extended: s.frame.is_extended,
             is_remote: s.frame.is_remote,
             is_fd: s.frame.is_fd,
@@ -53,6 +71,15 @@ impl From<&StoredFrame> for TraceRowDto {
             is_error: false,
             is_esi: false,
             utc_ms: None,
+            tp_kind: None,
+            tp_formatted: None,
+            diag_type: None,
+            diag_name: None,
+            diag_service: None,
+            diag_id: None,
+            diag_src: None,
+            diag_dst: None,
+            diag_conn: None,
             data: s.frame.payload().to_vec(),
         }
     }
@@ -180,6 +207,9 @@ pub enum FrameKindFilter {
     ExtendedOnly,
     RemoteOnly,
     ErrorOnly,
+    DiagOnly,
+    UdsOnly,
+    TpOnly,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -321,7 +351,10 @@ impl CompiledFilter {
                     return false;
                 }
             }
-            FrameKindFilter::ErrorOnly => {
+            FrameKindFilter::ErrorOnly
+            | FrameKindFilter::DiagOnly
+            | FrameKindFilter::UdsOnly
+            | FrameKindFilter::TpOnly => {
                 return false;
             }
         }
@@ -578,6 +611,14 @@ impl FrameStore {
 
     pub fn breakdown(&self) -> [ChannelFrameBreakdown; 4] {
         self.breakdown
+    }
+
+    pub fn observed_ids_by_channel(&self) -> BTreeMap<u8, HashSet<u32>> {
+        let mut out: BTreeMap<u8, HashSet<u32>> = BTreeMap::new();
+        for e in &self.merge_entries {
+            out.entry(e.channel).or_default().insert(e.id);
+        }
+        out
     }
 
     pub fn top_active_ids(&self, limit: usize) -> Vec<ActiveIdStat> {

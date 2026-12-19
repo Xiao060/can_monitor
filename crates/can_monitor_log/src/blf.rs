@@ -20,6 +20,69 @@ const ZLIB_DEFLATE: u16 = 2;
 /// Per-container decompression ceiling to guard against corrupt/malicious archives.
 const MAX_CONTAINER_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UdsType {
+    Req,
+    Pos,
+    Neg,
+}
+
+impl UdsType {
+    pub fn label(self) -> &'static str {
+        match self {
+            UdsType::Req => "req",
+            UdsType::Pos => "pos",
+            UdsType::Neg => "neg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TpKind {
+    Sf,
+    Ff,
+    Cf,
+    FcCts,
+    FcWt,
+    FcOvflw,
+    Tp,
+}
+
+impl TpKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            TpKind::Sf => "SF",
+            TpKind::Ff => "FF",
+            TpKind::Cf => "CF",
+            TpKind::FcCts => "FC.CTS",
+            TpKind::FcWt => "FC.WT",
+            TpKind::FcOvflw => "FC.OVFLW",
+            TpKind::Tp => "TP",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TpRow {
+    pub kind: TpKind,
+    pub pci_len: u8,
+    pub payload_len: u8,
+    pub src: String,
+    pub dst: String,
+    pub conn: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagRow {
+    pub uds_type: UdsType,
+    pub name: String,
+    pub service: String,
+    pub diag_id: String,
+    pub src: String,
+    pub dst: String,
+    pub conn: u32,
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct BlfHeader {
     pub start_ns: i64,
@@ -39,11 +102,19 @@ pub struct ColumnarFrames {
     pub ids: Vec<u32>,
     pub channels: Vec<u8>, // 0-based
     pub dlcs: Vec<u8>,
-    pub lens: Vec<u8>,
+    pub lens: Vec<u32>,
     pub flags: Vec<u8>,
     pub data_off: Vec<u32>,
     pub data: Vec<u8>,
     pub file_name: String,
+    /// Sparse ISO-TP annotation per row (`u32::MAX` = none). Empty when no CDD is active.
+    pub tp_idx: Vec<u32>,
+    pub tp_rows: Vec<TpRow>,
+    /// Sparse reassembled UDS annotation per row (`u32::MAX` = none). Empty when no CDD is active.
+    pub diag_idx: Vec<u32>,
+    pub diag_rows: Vec<DiagRow>,
+    /// Number of raw CAN frames before synthetic UDS rows were inserted.
+    pub orig_len: usize,
 }
 
 impl ColumnarFrames {
@@ -62,6 +133,63 @@ impl ColumnarFrames {
         let off = self.data_off[i] as usize;
         let end = off + self.lens[i] as usize;
         &self.data[off..end]
+    }
+
+    #[inline]
+    pub fn tp(&self, i: usize) -> Option<&TpRow> {
+        let idx = *self.tp_idx.get(i)?;
+        if idx == u32::MAX {
+            None
+        } else {
+            self.tp_rows.get(idx as usize)
+        }
+    }
+
+    #[inline]
+    pub fn diag(&self, i: usize) -> Option<&DiagRow> {
+        let idx = *self.diag_idx.get(i)?;
+        if idx == u32::MAX {
+            None
+        } else {
+            self.diag_rows.get(idx as usize)
+        }
+    }
+
+    #[inline]
+    pub fn is_tp(&self, i: usize) -> bool {
+        self.tp_idx.get(i).copied().unwrap_or(u32::MAX) != u32::MAX
+    }
+
+    #[inline]
+    pub fn is_uds(&self, i: usize) -> bool {
+        self.diag_idx.get(i).copied().unwrap_or(u32::MAX) != u32::MAX
+    }
+
+    /// Formats ISO-TP bytes as `[PCI] PAYLOAD [PADDING]` matching `blf-viewer`.
+    pub fn tp_formatted(&self, i: usize) -> Option<String> {
+        let tp = self.tp(i)?;
+        let data = self.data_of(i);
+        let pci_end = (tp.pci_len as usize).min(data.len());
+        let pay_end = (pci_end + tp.payload_len as usize).min(data.len());
+        let fmt_range = |a: usize, b: usize| -> String {
+            data[a.min(data.len())..b.min(data.len())]
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let pci = fmt_range(0, pci_end);
+        let payload = fmt_range(pci_end, pay_end);
+        let padding = fmt_range(pay_end, data.len());
+        let mut out = format!("[{pci}]");
+        if !payload.is_empty() {
+            out.push(' ');
+            out.push_str(&payload);
+        }
+        if !padding.is_empty() {
+            out.push_str(&format!(" [{padding}]"));
+        }
+        Some(out)
     }
 
     #[inline]
@@ -96,7 +224,6 @@ impl ColumnarFrames {
         let clipped_len = (len as usize).min(payload.len()).min(64);
         let off = self.data.len();
         if off > u32::MAX as usize {
-            // Payload pool exceeded 4 GiB; ignore trailing bytes rather than wrapping u32.
             return;
         }
         self.ts_ns.push(ts_ns);
@@ -104,10 +231,38 @@ impl ColumnarFrames {
         self.ids.push(id);
         self.channels.push(ch);
         self.dlcs.push(dlc);
-        self.lens.push(clipped_len as u8);
+        self.lens.push(clipped_len as u32);
         self.flags.push(flags);
         self.data_off.push(off as u32);
         self.data.extend_from_slice(&payload[..clipped_len]);
+    }
+
+    /// Pushes a synthetic reassembled UDS row (payload may exceed 64 bytes; gap is 0).
+    #[inline]
+    pub fn push_diag(
+        &mut self,
+        ts_ns: i64,
+        id: u32,
+        ch: u8,
+        flags: u8,
+        payload: &[u8],
+        diag_idx: u32,
+    ) {
+        let off = self.data.len();
+        if off > u32::MAX as usize {
+            return;
+        }
+        self.ts_ns.push(ts_ns);
+        self.gaps_ns.push(0);
+        self.ids.push(id);
+        self.channels.push(ch);
+        self.dlcs.push(payload.len().min(255) as u8);
+        self.lens.push(payload.len() as u32);
+        self.flags.push(flags);
+        self.data_off.push(off as u32);
+        self.data.extend_from_slice(payload);
+        self.tp_idx.push(u32::MAX);
+        self.diag_idx.push(diag_idx);
     }
 }
 
@@ -354,6 +509,7 @@ pub fn parse_blf_bytes(
         off += osize + (osize % 4);
     }
 
+    store.orig_len = store.len();
     progress(1.0);
     Ok(store)
 }
