@@ -68,10 +68,13 @@ import {
   type PanelId,
 } from "./utils/panelWindows";
 
-const LAYOUT_STORAGE_KEY = "can-monitor-dockview-layout-v5";
+const LAYOUT_STORAGE_KEY = "can-monitor-dockview-layout-v6";
+const DEVICE_PANE_VISIBLE_KEY = "can-monitor-device-pane-visible-v1";
+const DEVICE_PANE_WIDTH_KEY = "can-monitor-device-pane-width-v1";
+const DEVICE_PANE_MIN_WIDTH = 260;
+const DEVICE_PANE_DEFAULT_WIDTH = 330;
 
 const panelComponents: Record<string, React.FC<IDockviewPanelProps>> = {
-  device: () => <DevicePanel />,
   trace: () => <TracePanel />,
   plot: () => <PlotPanel />,
   dbc: () => <DbcPanel />,
@@ -139,15 +142,9 @@ function DockPanelTab({ api }: IDockviewPanelHeaderProps) {
 function applyDefaultLayout(api: DockviewApi, scale = 1.0) {
   api.clear();
   api.addPanel({
-    id: "device",
-    component: "device",
-    title: PANEL_META.device.title,
-  });
-  api.addPanel({
     id: "trace",
     component: "trace",
     title: PANEL_META.trace.title,
-    position: { referencePanel: "device", direction: "right" },
   });
   api.addPanel({
     id: "plot",
@@ -199,8 +196,6 @@ function applyDefaultLayout(api: DockviewApi, scale = 1.0) {
   });
   const tracePanel = api.getPanel("trace");
   if (tracePanel) tracePanel.api.setActive();
-  const devPanel = api.getPanel("device");
-  if (devPanel) devPanel.group.api.setSize({ width: Math.round(330 * scale) });
   const txPanel = api.getPanel("tx");
   if (txPanel) txPanel.group.api.setSize({ height: Math.round(255 * scale) });
 }
@@ -230,7 +225,63 @@ function WorkbenchShell() {
   const [localApiInfo, setLocalApiInfo] = useState<LocalApiInfo | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [detachedPanels, setDetachedPanels] = useState<Set<PanelId>>(() => new Set());
+  const [showDevicePane, setShowDevicePane] = useState<boolean>(() => {
+    const saved = localStorage.getItem(DEVICE_PANE_VISIBLE_KEY);
+    return saved === null ? true : saved === "1";
+  });
+  const [devicePaneWidth, setDevicePaneWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(DEVICE_PANE_WIDTH_KEY));
+    if (Number.isFinite(saved) && saved >= DEVICE_PANE_MIN_WIDTH && saved <= 640) {
+      return Math.round(saved);
+    }
+    return DEVICE_PANE_DEFAULT_WIDTH;
+  });
   const dockApiRef = useRef<DockviewApi | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DEVICE_PANE_VISIBLE_KEY, showDevicePane ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  }, [showDevicePane]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DEVICE_PANE_WIDTH_KEY, String(devicePaneWidth));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [devicePaneWidth]);
+
+  const startResizeDevicePane = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = devicePaneWidth;
+      const maxWidth = Math.max(360, Math.min(640, Math.floor(window.innerWidth * 0.5)));
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      const onMove = (ev: MouseEvent) => {
+        const next = Math.round(
+          Math.min(maxWidth, Math.max(DEVICE_PANE_MIN_WIDTH, startWidth + (ev.clientX - startX)))
+        );
+        setDevicePaneWidth(next);
+      };
+      const onUp = () => {
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [devicePaneWidth]
+  );
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -248,6 +299,10 @@ function WorkbenchShell() {
   };
 
   const ensureDockedPanel = useCallback((id: PanelId, title?: string) => {
+    if (id === "device") {
+      setShowDevicePane(true);
+      return;
+    }
     const api = dockApiRef.current;
     if (!api) return;
     const existing = api.getPanel(id);
@@ -260,6 +315,10 @@ function WorkbenchShell() {
 
   const popoutPanel = useCallback(
     async (id: PanelId) => {
+      if (id === "device") {
+        setShowDevicePane(true);
+        return;
+      }
       try {
         await openPanelWindow(id);
         setDetachedPanels((prev) => {
@@ -280,6 +339,10 @@ function WorkbenchShell() {
 
   const ensurePanel = useCallback(
     (id: PanelId, title?: string) => {
+      if (id === "device") {
+        setShowDevicePane(true);
+        return;
+      }
       if (detachedPanels.has(id)) {
         openPanelWindow(id).catch((e) => setErrorMsg(String(e)));
         return;
@@ -370,6 +433,8 @@ function WorkbenchShell() {
     if (saved) {
       try {
         event.api.fromJSON(JSON.parse(saved));
+        const legacyDev = event.api.getPanel("device");
+        if (legacyDev) legacyDev.api.close();
       } catch {
         applyDefaultLayout(event.api);
       }
@@ -389,6 +454,10 @@ function WorkbenchShell() {
     const api = dockApiRef.current;
     if (!api) return;
     localStorage.removeItem(LAYOUT_STORAGE_KEY);
+    localStorage.removeItem(DEVICE_PANE_VISIBLE_KEY);
+    localStorage.removeItem(DEVICE_PANE_WIDTH_KEY);
+    setShowDevicePane(true);
+    setDevicePaneWidth(Math.round(DEVICE_PANE_DEFAULT_WIDTH * fontScale));
     applyDefaultLayout(api, fontScale);
   };
 
@@ -551,7 +620,9 @@ function WorkbenchShell() {
               { id: "j1939", label: "J1939", Icon: Truck, cls: "text-amber-600 dark:text-amber-400" },
             ] as const
           ).map((item) => {
-            const isDetached = detachedPanels.has(item.id);
+            const isDevice = item.id === "device";
+            const isDetached = !isDevice && detachedPanels.has(item.id);
+            const isActiveDevice = isDevice && showDevicePane;
             const Icon = item.Icon;
             return (
               <span key={item.id} className="inline-flex items-center">
@@ -561,20 +632,30 @@ function WorkbenchShell() {
                 <button
                   type="button"
                   onClick={(e) => {
-                    if (e.shiftKey) popoutPanel(item.id);
-                    else ensurePanel(item.id);
+                    if (isDevice) {
+                      setShowDevicePane(true);
+                    } else if (e.shiftKey) {
+                      popoutPanel(item.id);
+                    } else {
+                      ensurePanel(item.id);
+                    }
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    popoutPanel(item.id);
+                    if (isDevice) setShowDevicePane(true);
+                    else popoutPanel(item.id);
                   }}
                   title={
-                    isDetached
-                      ? `${PANEL_META[item.id].title}（已在独立窗口中打开 — 点击前置聚焦）`
-                      : `${PANEL_META[item.id].title}（左键切换 · 右键或 Shift+点击弹出独立窗口）`
+                    isDevice
+                      ? showDevicePane
+                        ? `${PANEL_META.device.title}（固定在窗口左侧，点面板右上角 × 可隐藏）`
+                        : `${PANEL_META.device.title}（已隐藏 — 点击重新显示在窗口左侧）`
+                      : isDetached
+                        ? `${PANEL_META[item.id].title}（已在独立窗口中打开 — 点击前置聚焦）`
+                        : `${PANEL_META[item.id].title}（左键切换 · 右键或 Shift+点击弹出独立窗口）`
                   }
                   className={`relative inline-flex items-center gap-1 rounded px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-700 ${
-                    isDetached
+                    isDetached || isActiveDevice
                       ? "bg-sky-500/15 font-medium text-sky-800 dark:text-sky-300"
                       : "text-slate-800 dark:text-slate-100"
                   }`}
@@ -680,14 +761,61 @@ function WorkbenchShell() {
         </div>
       )}
 
-      {/* Dockable Multi-Pane Workspace */}
-      <main className="min-h-0 flex-1">
-        <DockviewReact
-          className={theme === "dark" ? "dockview-theme-dark" : "dockview-theme-light"}
-          components={panelComponents}
-          defaultTabComponent={DockPanelTab}
-          onReady={onReady}
-        />
+      {/* Main Workspace: Fixed Left Device Pane + Right Dockable Workspace */}
+      <main className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Fixed Left Device & Channel Management Pane (non-movable, hideable via ×) */}
+        <aside
+          aria-label={PANEL_META.device.title}
+          style={{ width: `${devicePaneWidth}px` }}
+          className={`${
+            showDevicePane ? "flex" : "hidden"
+          } relative h-full max-w-[50vw] shrink-0 flex-col border-r border-slate-300 bg-white dark:border-slate-700 dark:bg-[#141923]`}
+        >
+          <div
+            style={{
+              height: "var(--tabbar-height, 36px)",
+              fontSize: "var(--tabbar-font-size, 13px)",
+            }}
+            className="flex shrink-0 items-center justify-between border-b border-slate-300 bg-[#e2e8f0] px-2.5 select-none dark:border-slate-700 dark:bg-[#1b2230]"
+          >
+            <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
+              <span className="truncate">{PANEL_META.device.title}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowDevicePane(false)}
+              className="rounded p-0.5 text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-500 dark:text-slate-400 dark:hover:text-rose-400"
+              title="隐藏设备与通道管理"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <DevicePanel />
+          </div>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整设备与通道管理宽度"
+            onMouseDown={startResizeDevicePane}
+            onDoubleClick={() =>
+              setDevicePaneWidth(Math.round(DEVICE_PANE_DEFAULT_WIDTH * fontScale))
+            }
+            title="拖拽调整宽度（双击恢复默认宽度）"
+            className="absolute top-0 right-0 bottom-0 z-10 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-sky-500/60 active:bg-sky-500"
+          />
+        </aside>
+
+        {/* Dockable Multi-Pane Workspace */}
+        <div className="min-h-0 min-w-0 flex-1">
+          <DockviewReact
+            className={theme === "dark" ? "dockview-theme-dark" : "dockview-theme-light"}
+            components={panelComponents}
+            defaultTabComponent={DockPanelTab}
+            onReady={onReady}
+          />
+        </div>
       </main>
 
       {/* HiDPI Display Settings Modal */}
