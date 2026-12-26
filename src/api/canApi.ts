@@ -14,6 +14,7 @@ import type {
   EncodedDbcFrameDto,
   ExportLogFormat,
   ExportTraceResult,
+  FirmwareImageSummaryDto,
   HwFilterConfigDto,
   IsoTpConfig,
   J1939SnapshotDto,
@@ -29,6 +30,7 @@ import type {
   RelayConfigDto,
   SdoResultDto,
   SecurityAlgo,
+  SeedKeyProviderConfig,
   SendFrameRequest,
   SessionStatusDto,
   SolvedTimingDto,
@@ -39,6 +41,8 @@ import type {
   TraceWindowDto,
   TriggerRule,
   UdsExchangeResultDto,
+  UdsFlashConfig,
+  UdsFlashStatusDto,
   UdsStepDto,
   UdsStepResultDto,
 } from "../types/can";
@@ -178,6 +182,24 @@ export const canApi = {
   udsSetTesterPresent: (cfg: IsoTpConfig, enabled: boolean, intervalMs: number) =>
     call<TesterPresentStatusDto>("uds_set_tester_present", { cfg, enabled, intervalMs }),
   udsGetTesterPresent: () => call<TesterPresentStatusDto>("uds_get_tester_present"),
+
+  // UDS Bootloader Flasher
+  udsFlashPickFirmware: (binBaseAddress = 0x08008000) =>
+    call<FirmwareImageSummaryDto | null>("uds_flash_pick_firmware", { binBaseAddress }),
+  udsFlashLoadDemoFirmware: () =>
+    call<FirmwareImageSummaryDto>("uds_flash_load_demo_firmware"),
+  udsFlashListFirmwares: () => call<FirmwareImageSummaryDto[]>("uds_flash_list_firmwares"),
+  udsFlashRemoveFirmware: (imageId: string) =>
+    call<void>("uds_flash_remove_firmware", { imageId }),
+  udsFlashPickSeedKeyLib: () => call<string | null>("uds_flash_pick_seed_key_lib"),
+  udsFlashTestSeedKey: (
+    provider: SeedKeyProviderConfig,
+    seed: number[],
+    securityLevel: number
+  ) => call<number[]>("uds_flash_test_seed_key", { provider, seed, securityLevel }),
+  udsFlashStart: (cfg: UdsFlashConfig) => call<UdsFlashStatusDto>("uds_flash_start", { cfg }),
+  udsFlashCancel: () => call<UdsFlashStatusDto>("uds_flash_cancel"),
+  udsFlashGetStatus: () => call<UdsFlashStatusDto>("uds_flash_get_status"),
 
   // Phase 4: CANopen
   canopenGetSnapshot: () => call<CanOpenSnapshotDto>("canopen_get_snapshot"),

@@ -20,7 +20,7 @@ use can_monitor_driver::{
     BaudDetectResult, CanSession, CanSessionHandle, DeviceEntry, HwFilterConfigDto, LocalApiInfo,
     LocalApiServer, PeriodicTxTask, PlotSeriesDef, PlotSnapshotDto, PlotStore, ProtoHub,
     RelayConfigDto, SendFrameRequest, SessionReader, SessionStatusDto, StartChannelsRequest,
-    StatsSnapshotDto, TesterPresentStatusDto, TriggerRule,
+    StatsSnapshotDto, TesterPresentStatusDto, TriggerRule, resolve_security_key,
 };
 use can_monitor_log::{
     CddDb, CddSummaryDto, ExportTraceResult, LogFormat, OfflineLogMetaDto, OfflineLogStore,
@@ -28,6 +28,9 @@ use can_monitor_log::{
 };
 use can_monitor_proto::canopen::{
     CanOpenSnapshotDto, EdsSummaryDto, SdoResultDto, build_nmt_frame, build_sync_frame,
+};
+use can_monitor_proto::flash::{
+    FirmwareImageSummaryDto, SeedKeyProviderConfig, UdsFlashConfig, UdsFlashStatusDto,
 };
 use can_monitor_proto::j1939::{J1939SnapshotDto, build_bam_frames, build_request_pgn_frame};
 use can_monitor_proto::uds::{
@@ -991,6 +994,121 @@ fn uds_get_tester_present(state: State<'_, AppState>) -> TesterPresentStatusDto 
     state.proto.tester_present_status()
 }
 
+// ---------- UDS Bootloader Flasher (HEX / S19 / VBF / BIN + 34/36/37 + Seed-Key) ----------
+
+#[tauri::command]
+async fn uds_flash_pick_firmware(
+    state: State<'_, AppState>,
+    bin_base_address: u32,
+) -> Result<Option<FirmwareImageSummaryDto>, String> {
+    let Some(path) = files::pick_open_file(
+        "选择 ECU 固件文件（Intel HEX / S-Record / VBF / BIN）",
+        "ECU 固件 (*.hex, *.s19, *.s28, *.s37, *.srec, *.mot, *.vbf, *.bin)",
+        &["hex", "ihex", "ihx", "s19", "s28", "s37", "srec", "sre", "mot", "vbf", "bin"],
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let proto = Arc::clone(&state.proto);
+    run_blocking(move || {
+        let raw = std::fs::read(&path)
+            .map_err(|e| format!("读取固件文件 {} 失败: {e}", path.display()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("firmware.bin")
+            .to_string();
+        let file_path = Some(path.to_string_lossy().into_owned());
+        proto
+            .load_firmware_bytes(&raw, file_name, file_path, bin_base_address)
+            .map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+fn uds_flash_load_demo_firmware(state: State<'_, AppState>) -> Result<FirmwareImageSummaryDto, String> {
+    state.proto.load_demo_firmware()
+}
+
+#[tauri::command]
+fn uds_flash_list_firmwares(state: State<'_, AppState>) -> Vec<FirmwareImageSummaryDto> {
+    state.proto.list_firmwares()
+}
+
+#[tauri::command]
+fn uds_flash_remove_firmware(state: State<'_, AppState>, image_id: String) {
+    state.proto.remove_firmware(&image_id);
+}
+
+#[tauri::command]
+async fn uds_flash_pick_seed_key_lib() -> Result<Option<String>, String> {
+    let path = files::pick_open_file(
+        "选择 Vector / TSMaster Seed-Key 算法库 (GenerateKeyEx)",
+        "Seed-Key 动态库 (*.dll, *.so, *.dylib)",
+        &["dll", "so", "dylib"],
+    )
+    .await;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn uds_flash_test_seed_key(
+    provider: SeedKeyProviderConfig,
+    seed: Vec<u8>,
+    security_level: u8,
+) -> Result<Vec<u8>, String> {
+    run_blocking(move || resolve_security_key(&provider, &seed, security_level)).await
+}
+
+#[tauri::command]
+fn uds_flash_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cfg: UdsFlashConfig,
+) -> Result<UdsFlashStatusDto, String> {
+    if state.proto.is_flash_running() {
+        return Err("已有 UDS 刷写任务正在运行，请先等待完成或点击中止".into());
+    }
+    if cfg.app_image_id.trim().is_empty() {
+        return Err("请先选择或加载目标应用固件".into());
+    }
+    let proto = Arc::clone(&state.proto);
+    let store = Arc::clone(&state.store);
+    let session = Arc::clone(&state.session);
+
+    std::thread::Builder::new()
+        .name("uds-flasher".into())
+        .spawn(move || {
+            let bus_send = Arc::new(move |frame| session.lock().unwrap().send_raw_frame(frame));
+            let res = proto.run_uds_flash(cfg, &store, bus_send, |st| {
+                let _ = app.emit("can-monitor:uds-flash-progress", st);
+            });
+            if let Err(err_msg) = res {
+                let mut st = proto.flash_status();
+                st.state = can_monitor_proto::flash::FlashRunState::Failed;
+                st.phase = "启动失败".into();
+                st.error = Some(err_msg);
+                let _ = app.emit("can-monitor:uds-flash-progress", &st);
+            }
+        })
+        .map_err(|e| format!("启动 UDS 刷写后台线程失败: {e}"))?;
+
+    Ok(state.proto.flash_status())
+}
+
+#[tauri::command]
+fn uds_flash_cancel(state: State<'_, AppState>) -> UdsFlashStatusDto {
+    state.proto.cancel_flash();
+    state.proto.flash_status()
+}
+
+#[tauri::command]
+fn uds_flash_get_status(state: State<'_, AppState>) -> UdsFlashStatusDto {
+    state.proto.flash_status()
+}
+
 // ---------- Phase 4: CANopen (CiA 301 / 302 + EDS) ----------
 
 #[tauri::command]
@@ -1595,6 +1713,15 @@ pub fn run() {
             uds_compute_key,
             uds_set_tester_present,
             uds_get_tester_present,
+            uds_flash_pick_firmware,
+            uds_flash_load_demo_firmware,
+            uds_flash_list_firmwares,
+            uds_flash_remove_firmware,
+            uds_flash_pick_seed_key_lib,
+            uds_flash_test_seed_key,
+            uds_flash_start,
+            uds_flash_cancel,
+            uds_flash_get_status,
             canopen_get_snapshot,
             canopen_clear,
             canopen_load_eds,

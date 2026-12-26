@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Bot,
+  Download,
   KeyRound,
   ListChecks,
   Play,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { canApi, isTauriRuntime } from "../api/canApi";
+import { UdsFlasherView } from "../components/UdsFlasherView";
 import { useWorkbench } from "../context/WorkbenchContext";
 import {
   DTC_STATUS_BITS,
@@ -87,6 +89,7 @@ export function UdsPanel() {
   const [rxIdHex, setRxIdHex] = useState("7E8");
   const [padHex, setPadHex] = useState("55");
   const [showTiming, setShowTiming] = useState(false);
+  const [udsMode, setUdsMode] = useState<"diag" | "flasher">("diag");
 
   const [virtualEcu, setVirtualEcu] = useState(false);
   const [tpStatus, setTpStatus] = useState<TesterPresentStatusDto>({
@@ -605,7 +608,33 @@ export function UdsPanel() {
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-slate-100 px-3 py-1.5 dark:border-slate-700 dark:bg-[#1b2230]">
         <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
           <Stethoscope className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-          UDS 诊断 (ISO 14229-1 全 27 服务)
+          UDS
+        </div>
+
+        <div className="inline-flex overflow-hidden rounded border border-slate-300 dark:border-slate-600">
+          <button
+            type="button"
+            onClick={() => setUdsMode("diag")}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[0.75rem] font-medium ${
+              udsMode === "diag"
+                ? "bg-sky-600 text-white"
+                : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#141923] dark:text-slate-300"
+            }`}
+          >
+            常规诊断 (27 服务)
+          </button>
+          <button
+            type="button"
+            onClick={() => setUdsMode("flasher")}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[0.75rem] font-medium ${
+              udsMode === "flasher"
+                ? "bg-emerald-600 text-white"
+                : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#141923] dark:text-slate-300"
+            }`}
+          >
+            <Download className="h-3 w-3" />
+            ECU 刷写器 (34/36/37)
+          </button>
         </div>
 
         <select
@@ -851,7 +880,37 @@ export function UdsPanel() {
         </div>
       )}
 
-      {/* Main ZCANPRO 2-Column Split: Left ISO 14229 Service Tree | Right Builder + Results */}
+      {/* Main Area: Switch between ECU Flasher (34/36/37) and Regular 27-Service Diagnostics */}
+      {udsMode === "flasher" ? (
+        <UdsFlasherView
+          isoCfg={{
+            ...cfg,
+            txId: Number.isNaN(parseInt(txIdHex.trim().replace(/^0x/i, ""), 16))
+              ? 0x7e0
+              : parseInt(txIdHex.trim().replace(/^0x/i, ""), 16),
+            rxId: Number.isNaN(parseInt(rxIdHex.trim().replace(/^0x/i, ""), 16))
+              ? 0x7e8
+              : parseInt(rxIdHex.trim().replace(/^0x/i, ""), 16),
+            padByte: Number.isNaN(parseInt(padHex.trim().replace(/^0x/i, ""), 16))
+              ? 0x55
+              : parseInt(padHex.trim().replace(/^0x/i, ""), 16) & 0xff,
+            txDl: cfg.isFd ? Math.max(8, cfg.txDl) : 8,
+          }}
+          funcTxId={
+            Number.isNaN(parseInt(funcIdHex.trim().replace(/^0x/i, ""), 16))
+              ? 0x7df
+              : parseInt(funcIdHex.trim().replace(/^0x/i, ""), 16)
+          }
+          virtualEcu={virtualEcu}
+          onEnableVirtualEcu={async () => {
+            const phys = buildEffectiveCfg(true);
+            if (!phys) return;
+            const next = await canApi.udsSetVirtualEcu(phys, true);
+            setVirtualEcu(next);
+          }}
+          onError={setErrorMsg}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Sidebar: All 27 ISO 14229-1 Services grouped by 6 Functional Units */}
         <aside className="flex w-64 shrink-0 flex-col border-r border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-[#171d29]">
@@ -1329,6 +1388,7 @@ export function UdsPanel() {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

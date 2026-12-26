@@ -639,6 +639,143 @@ export interface TesterPresentStatusDto {
   sentCount: number;
 }
 
+export type FirmwareFormat = "intelHex" | "sRecord" | "vbf" | "bin";
+
+export interface EraseRangeDto {
+  address: number;
+  length: number;
+}
+
+export interface FirmwareSegmentDto {
+  index: number;
+  address: number;
+  addressHex: string;
+  length: number;
+  crc32Hex: string;
+  crc16Hex: string;
+  sum32Hex: string;
+}
+
+export interface FirmwareImageSummaryDto {
+  imageId: string;
+  fileName: string;
+  filePath: string | null;
+  format: FirmwareFormat;
+  formatLabel: string;
+  totalBytes: number;
+  totalCrc32Hex: string;
+  entryPointHex: string | null;
+  dataFormatId: number;
+  swPartNumber: string | null;
+  swVersion: string | null;
+  ecuAddressHex: string | null;
+  vbfEraseRanges: EraseRangeDto[];
+  segments: FirmwareSegmentDto[];
+}
+
+export type SeedKeyProviderConfig =
+  | { kind: "builtin"; algo: SecurityAlgo; mask: number }
+  | { kind: "nativeLib"; libPath: string; variant: string; options: string }
+  | { kind: "externalCommand"; command: string };
+
+export type EraseMode = "perSegment" | "vbfRanges" | "onceCustom";
+export type ChecksumPayloadMode = "crc32Be" | "crc32Le" | "crc16Be" | "customHex" | "none";
+
+export interface UdsFlashConfig {
+  channel: number;
+  txId: number;
+  funcTxId: number;
+  rxId: number;
+  isExtended: boolean;
+  isFd: boolean;
+  isBrs: boolean;
+  txDl: number;
+  padEnabled: boolean;
+  padByte: number;
+  blockSize: number;
+  stMin: number;
+  p2Ms: number;
+  p2StarMs: number;
+  nCrMs: number;
+
+  driverImageId: string | null;
+  appImageId: string;
+  selectedSegments: number[];
+
+  enterExtendedSession: boolean;
+  checkPreconditions: boolean;
+  preconditionRid: number;
+  disableDtc: boolean;
+  disableDtcFunctional: boolean;
+  disableComm: boolean;
+  disableCommFunctional: boolean;
+  disableCommType: number;
+  keepTesterPresent: boolean;
+  testerPresentIntervalMs: number;
+
+  enterProgrammingSession: boolean;
+  programmingDelayMs: number;
+  securityUnlock: boolean;
+  securityLevel: number;
+  seedKey: SeedKeyProviderConfig;
+  writeFingerprint: boolean;
+  fingerprintDid: number;
+  fingerprintData: number[];
+
+  dataFormatId: number;
+  addrLenFormatId: number;
+  maxBlockPayloadOverride: number;
+  maxBlockIncludesHeader: boolean;
+  eraseEnabled: boolean;
+  eraseRid: number;
+  eraseMode: EraseMode;
+  eraseIncludeAlfid: boolean;
+  eraseCustomPayload: number[];
+  verifyChecksumEnabled: boolean;
+  verifyChecksumRid: number;
+  verifyChecksumMode: ChecksumPayloadMode;
+  verifyChecksumCustomPayload: number[];
+  checkDependenciesEnabled: boolean;
+  checkDependenciesRid: number;
+
+  ecuResetEnabled: boolean;
+  ecuResetSub: number;
+  ecuResetDelayMs: number;
+  restoreCommAndDtc: boolean;
+  clearDtcAfterFlash: boolean;
+}
+
+export type FlashRunState = "idle" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface FlashStepLogDto {
+  index: number;
+  timestampMs: number;
+  phase: string;
+  name: string;
+  reqPreview: string;
+  respPreview: string;
+  ok: boolean;
+  elapsedMs: number;
+  detail: string;
+}
+
+export interface UdsFlashStatusDto {
+  state: FlashRunState;
+  phase: string;
+  currentSegment: number;
+  totalSegments: number;
+  currentBlock: number;
+  totalBlocks: number;
+  bytesSent: number;
+  totalBytes: number;
+  progressPct: number;
+  speedKbps: number;
+  elapsedMs: number;
+  etaMs: number | null;
+  error: string | null;
+  steps: FlashStepLogDto[];
+}
+
 export type CanOpenService =
   | "Nmt"
   | "Sync"

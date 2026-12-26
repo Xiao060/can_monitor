@@ -434,9 +434,9 @@ where
         };
     }
 
-    // 2) Receive Response (loop to transparently handle NRC 0x78 ResponsePending!)
+    // 2) Receive Response (loop to transparently handle NRC 0x78 ResponsePending during Flash erase/write!)
     let mut wait_ms = cfg.p2_ms.max(50);
-    for _pending_round in 0..16 {
+    for _pending_round in 0..128 {
         let resp_bytes = match recv_isotp_message(cfg, rx, wait_ms, &mut send_frame, &mut tx_frames, &mut rx_frames) {
             Ok(b) => b,
             Err(e) => {
@@ -1972,7 +1972,9 @@ impl VirtualUdsEcu {
                     r.extend_from_slice(&self.memory[0..16]);
                     Some(r)
                 } else {
-                    self.transfer_buf.extend_from_slice(&req[2..]);
+                    if self.transfer_buf.len() < 2 * 1024 * 1024 {
+                        self.transfer_buf.extend_from_slice(&req[2..]);
+                    }
                     Some(vec![0x76, bsc])
                 }
             }
