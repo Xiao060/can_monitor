@@ -54,9 +54,15 @@ const STREAM_CH_CAN_RESET: u16 = 0x0103;
 const STREAM_MAX_RX_BYTES: u32 = 0x1000;
 
 const LUA_SUBCMD_EXEC_STR: u16 = 0x0001;
-/// Minimum interval between consecutive `0x64` Lua invocations so H7-TOOL's RTX5 Lua task never
-/// drops back-to-back scripts. Frames arriving during cooldown are batched into one Lua script.
-const LUA_EXEC_COOLDOWN: Duration = Duration::from_millis(10);
+/// Short settle gap after H7-TOOL's `0x61` stream confirms all `Tx` echoes of the previous
+/// `0x64` Lua batch, ensuring the RTX5 Lua task cleanly returns before accepting the next script.
+const LUA_POST_DONE_GAP: Duration = Duration::from_millis(3);
+/// Safety fallback timeout if a batch never produces `Tx` echoes (e.g. open/un-ACKed CAN bus
+/// or Bus-Off), preventing the TX queue from stalling indefinitely.
+const LUA_INFLIGHT_TIMEOUT: Duration = Duration::from_millis(200);
+/// Brief micro-batching window so back-to-back multi-frame bursts (such as ISO-TP CF blocks)
+/// coalesce into a single `0x64` Lua script instead of splitting 1 + (N-1).
+const TX_COALESCE_WINDOW: Duration = Duration::from_millis(1);
 /// Keep each batched Lua script safely inside one 1024-byte HID report (16-byte `0x64` header +
 /// 2-byte CRC + NUL terminator => max 1005 bytes).
 const LUA_BATCH_MAX_BYTES: usize = 920;
@@ -695,7 +701,11 @@ struct H7ToolInner {
     rx_bus_is_brs: bool,
     line_buf: Vec<u8>,
     time_anchor: HwTimeAnchor,
-    last_lua_exec: Option<Instant>,
+    /// Number of `can_bus("send", ...)` frames in the currently executing `0x64` Lua script
+    /// waiting for hardware `Tx` echo confirmation from `0x61`.
+    inflight_tx_frames: usize,
+    inflight_tx_since: Option<Instant>,
+    last_lua_done: Option<Instant>,
     last_status_poll: Instant,
 }
 
@@ -799,7 +809,6 @@ impl H7ToolInner {
         if resp.len() < 7 || resp[1] != FC_LUA_EXEC {
             return Err("H7-TOOL Lua 执行响应异常".into());
         }
-        self.last_lua_exec = Some(Instant::now());
         Ok(())
     }
 
@@ -841,7 +850,8 @@ impl H7ToolInner {
 pub struct H7ToolDevice {
     pub info: H7ToolDeviceInfo,
     inner: Mutex<H7ToolInner>,
-    tx_queue: Mutex<VecDeque<CanFrame>>,
+    tx_queue: Mutex<VecDeque<(CanFrame, Instant)>>,
+    tx_inflight: AtomicBool,
     connected: AtomicBool,
 }
 
@@ -874,7 +884,9 @@ impl H7ToolDevice {
             rx_bus_is_brs: false,
             line_buf: Vec::with_capacity(2048),
             time_anchor: HwTimeAnchor::default(),
-            last_lua_exec: None,
+            inflight_tx_frames: 0,
+            inflight_tx_since: None,
+            last_lua_done: None,
             last_status_poll: Instant::now() - STATUS_POLL_INTERVAL,
         };
 
@@ -912,6 +924,7 @@ impl H7ToolDevice {
             info,
             inner: Mutex::new(inner),
             tx_queue: Mutex::new(VecDeque::with_capacity(256)),
+            tx_inflight: AtomicBool::new(false),
             connected: AtomicBool::new(true),
         })
     }
@@ -947,7 +960,11 @@ impl H7ToolDevice {
         g.rx_bus_is_brs = false;
         g.line_buf.clear();
         g.time_anchor.reset();
+        g.inflight_tx_frames = 0;
+        g.inflight_tx_since = None;
+        g.last_lua_done = None;
         g.last_status_poll = Instant::now() - STATUS_POLL_INTERVAL;
+        self.tx_inflight.store(false, Ordering::Release);
         self.tx_queue.lock().unwrap().clear();
         Ok(())
     }
@@ -955,17 +972,22 @@ impl H7ToolDevice {
     /// Exits H7-TOOL CAN Monitor mode cleanly.
     pub fn stop_channel(&self) {
         self.tx_queue.lock().unwrap().clear();
+        self.tx_inflight.store(false, Ordering::Release);
         if let Ok(mut g) = self.inner.lock() {
             if g.can_active {
                 let _ = g.write_single_reg(REG_MODE_CTRL, MODE_EXIT_CAN);
                 g.can_active = false;
             }
+            g.inflight_tx_frames = 0;
+            g.inflight_tx_since = None;
+            g.last_lua_done = None;
             g.line_buf.clear();
         }
     }
 
-    /// Enqueues a CAN / CAN-FD frame for transmission (flushed immediately if Lua VM cooldown
-    /// has elapsed, or batched with peer frames arriving within the 10 ms Lua pacing window).
+    /// Enqueues a CAN / CAN-FD frame for transmission. Bursts arriving within the 1 ms coalesce
+    /// window are combined into a single Lua `0x64` batch and paced by hardware `Tx` echo
+    /// confirmation so H7-TOOL's single-buffer RTX5 Lua task never drops an in-flight script.
     pub fn send_frame(&self, frame: &CanFrame) -> Result<(), String> {
         if frame.channel != 0 {
             return Err(format!(
@@ -976,21 +998,26 @@ impl H7ToolDevice {
         if !self.connected.load(Ordering::Acquire) {
             return Err("H7-TOOL 设备已断开".into());
         }
-        {
+        let q_len = {
             let mut q = self.tx_queue.lock().unwrap();
             if q.len() >= 2048 {
                 return Err("H7-TOOL 发送队列已满".into());
             }
-            q.push_back(*frame);
+            q.push_back((*frame, Instant::now()));
+            q.len()
+        };
+        // Only trigger an opportunistic immediate flush once a full batch is already queued;
+        // smaller bursts coalesce cleanly over ~1 ms in the RX poller so ISO-TP CF blocks are
+        // dispatched in one Lua script without splitting 1 + (N-1).
+        if q_len >= 12 {
+            self.flush_tx_if_ready(true)?;
         }
-        // Try an opportunistic immediate flush if HID mutex is uncontended & cooldown elapsed,
-        // giving single interactive / UDS frames sub-millisecond dispatch latency!
-        self.flush_tx_if_ready(true)
+        Ok(())
     }
 
-    /// Flushes queued TX frames in a single batched Lua script when the 10 ms Lua pacing window
-    /// allows. If `try_lock_only` is true, returns `Ok(())` immediately if the RX poller currently
-    /// holds the HID mutex (the RX poller will flush `tx_queue` right after its poll finishes).
+    /// Flushes queued TX frames in a single batched Lua script when no previous Lua TX batch is
+    /// still in flight. If `try_lock_only` is true, returns `Ok(())` immediately if the RX poller
+    /// currently holds the HID mutex (the RX poller flushes `tx_queue` on its 1 ms cycle).
     fn flush_tx_if_ready(&self, try_lock_only: bool) -> Result<(), String> {
         let mut guard = if try_lock_only {
             match self.inner.try_lock() {
@@ -1007,18 +1034,37 @@ impl H7ToolDevice {
         if !g.can_active {
             return Ok(());
         }
-        if let Some(last) = g.last_lua_exec
-            && last.elapsed() < LUA_EXEC_COOLDOWN
+
+        // Wait for all frames of the previous `0x64` Lua script to be confirmed by H7-TOOL's
+        // `0x61` `Tx` stream so we never overwrite an executing script in H7-TOOL's Lua buffer.
+        if g.inflight_tx_frames > 0 {
+            if g.inflight_tx_since
+                .is_some_and(|t| t.elapsed() < LUA_INFLIGHT_TIMEOUT)
+            {
+                return Ok(());
+            }
+            // Bus disconnected / no ACK fallback: release guard so queue never deadlocks.
+            g.inflight_tx_frames = 0;
+            g.inflight_tx_since = None;
+            g.last_lua_done = Some(Instant::now());
+            self.tx_inflight.store(false, Ordering::Release);
+        }
+
+        if let Some(done) = g.last_lua_done
+            && done.elapsed() < LUA_POST_DONE_GAP
         {
             return Ok(());
         }
 
-        // Peek first queued frame to determine required FrameFormat (`0` Classic, `1` FD, `2` FD+BRS).
+        // Peek oldest queued frame: coalesce short bursts (~1 ms) and resolve FrameFormat.
         let desired_format = {
             let q = self.tx_queue.lock().unwrap();
-            let Some(first) = q.front() else {
+            let Some((first, oldest_at)) = q.front() else {
                 return Ok(());
             };
+            if q.len() < 12 && oldest_at.elapsed() < TX_COALESCE_WINDOW {
+                return Ok(());
+            }
             frame_desired_format(first)
         };
 
@@ -1028,9 +1074,10 @@ impl H7ToolDevice {
 
         // Pop as many same-format frames as fit cleanly inside one 1024-byte HID Lua batch.
         let mut script = String::with_capacity(256);
+        let mut batch_count = 0usize;
         {
             let mut q = self.tx_queue.lock().unwrap();
-            while let Some(front) = q.front() {
+            while let Some((front, _)) = q.front() {
                 if frame_desired_format(front) != desired_format {
                     break;
                 }
@@ -1043,10 +1090,11 @@ impl H7ToolDevice {
                 }
                 script.push_str(&stmt);
                 q.pop_front();
+                batch_count += 1;
             }
         }
 
-        if script.is_empty() {
+        if batch_count == 0 {
             return Ok(());
         }
 
@@ -1054,6 +1102,9 @@ impl H7ToolDevice {
             self.connected.store(false, Ordering::Release);
             return Err(e);
         }
+        g.inflight_tx_frames = batch_count;
+        g.inflight_tx_since = Some(Instant::now());
+        self.tx_inflight.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1098,8 +1149,18 @@ impl H7ToolDevice {
                         && let Some(mut parsed) =
                             parse_h7tool_can_line(line_str, ch_is_fd, ch_is_brs, host_elapsed_us)
                     {
-                        // Skip H7-TOOL TX echo lines (CanSession TX worker already records TX frames).
-                        if parsed.frame.direction == FrameDirection::Rx {
+                        // Use H7-TOOL TX echo lines to confirm hardware Lua TX completion
+                        // (CanSession TX worker already records TX frames in FrameStore).
+                        if parsed.frame.direction == FrameDirection::Tx {
+                            if g.inflight_tx_frames > 0 {
+                                g.inflight_tx_frames -= 1;
+                                if g.inflight_tx_frames == 0 {
+                                    g.inflight_tx_since = None;
+                                    g.last_lua_done = Some(Instant::now());
+                                    self.tx_inflight.store(false, Ordering::Release);
+                                }
+                            }
+                        } else {
                             if parsed.frame.len > 8 && g.frame_format != 0 {
                                 g.rx_bus_is_fd = true;
                                 if g.frame_format == 2 {
@@ -1148,7 +1209,7 @@ impl H7ToolDevice {
     }
 
     pub fn has_pending_tx(&self) -> bool {
-        !self.tx_queue.lock().unwrap().is_empty()
+        self.tx_inflight.load(Ordering::Acquire) || !self.tx_queue.lock().unwrap().is_empty()
     }
 }
 
